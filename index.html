@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1a56db" />
+  <title>Stude-Co | Student Social & Academic Network for Students in Malawi and Beyond</title>
+  <meta name="description" content="Stude-Co is a student-focused digital campus connecting secondary school and university communities. Discover study groups, academic resources, campus updates and tools for student life." />
+  <meta name="keywords" content="Stude-Co, student platform Malawi, digital campus, student community, university students Malawi, secondary school students, study groups, academic resources, student collaboration, campus platform" />
+  <meta name="author" content="Celma Tech Foundation" />
+  <meta name="publisher" content="Celma Tech Foundation" />
+  <meta name="creator" content="Celma Tech Foundation" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+  <meta name="googlebot" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+  <link rel="canonical" href="https://stude-co.web.app/" />
+  <link rel="alternate" hreflang="en" href="https://stude-co.web.app/" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="icon" href="assets/logo-sm.png" type="image/png" />
+  <link rel="apple-touch-icon" href="assets/logo.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Stude-Co" />
+  <meta property="og:title" content="Stude-Co | Student Social & Academic Network for Students" />
+  <meta property="og:description" content="Connect with your academic community, collaborate with fellow students and make student life more organised with Stude-Co." />
+  <meta property="og:url" content="https://stude-co.web.app/" />
+  <meta property="og:locale" content="en_MW" />
+  <meta property="og:image" content="https://stude-co.web.app/assets/logo.png" />
+  <meta property="og:image:alt" content="Stude-Co digital campus logo" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="application-name" content="Stude-Co" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Stude-Co" />
+  <meta name="format-detection" content="telephone=no" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Stude-Co | Student Social & Academic Network for Students" />
+  <meta name="twitter:description" content="A connected digital campus for secondary school and university students." />
+  <meta name="twitter:image" content="https://stude-co.web.app/assets/logo.png" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://stude-co.web.app/#organization",
+        "name": "Celma Tech Foundation",
+        "url": "https://stude-co.web.app/",
+        "description": "The organisation identified by Stude-Co as its founder, author and publisher."
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://stude-co.web.app/#website",
+        "url": "https://stude-co.web.app/",
+        "name": "Stude-Co",
+        "description": "A digital campus connecting secondary school and university students.",
+        "publisher": {"@id": "https://stude-co.web.app/#organization"},
+        "inLanguage": "en"
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://stude-co.web.app/#application",
+        "name": "Stude-Co",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Web",
+        "description": "A student-focused digital campus for academic communities, collaboration, learning resources and student life.",
+        "url": "https://stude-co.web.app/",
+        "creator": {"@id": "https://stude-co.web.app/#organization"},
+        "publisher": {"@id": "https://stude-co.web.app/#organization"},
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "description": "Free account tier; additional plans may be introduced separately."
+        }
+      },
+      {
+        "@type": "WebPage",
+        "@id": "https://stude-co.web.app/#webpage",
+        "url": "https://stude-co.web.app/",
+        "name": "Stude-Co | Student Social & Academic Network for Students",
+        "isPartOf": {"@id": "https://stude-co.web.app/#website"},
+        "about": {"@id": "https://stude-co.web.app/#application"},
+        "author": {"@id": "https://stude-co.web.app/#organization"},
+        "publisher": {"@id": "https://stude-co.web.app/#organization"},
+        "inLanguage": "en"
+      }
+    ]
+  }
+  </script>
+  <style>
+    .mobile-menu-btn { display:none; border:1px solid var(--border); background:var(--card); color:var(--text); border-radius:9px; padding:.45rem .7rem; font-size:1.25rem; cursor:pointer; }
+    @media (max-width: 760px) {
+      .mobile-menu-btn { display:inline-flex; align-items:center; justify-content:center; }
+      .navbar-inner { position:relative; }
+      .nav-links { display:none; position:absolute; z-index:20; top:calc(100% + .65rem); left:1rem; right:1rem; flex-direction:column; align-items:stretch; gap:0; padding:.5rem; background:var(--card); border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow-lg); }
+      .nav-links.is-open { display:flex; }
+      .nav-links a { display:block; padding:.8rem; border-radius:8px; }
+      .nav-links a:hover { background:var(--bg); }
+    }
+  </style>
+  <script>
+    // Preserve Supabase authentication callback routing.
+    (function () {
+      try {
+        var h = location.hash || '';
+        var s = location.search || '';
+        if (h.indexOf('type=recovery') >= 0) {
+          location.replace('reset-password.html' + s + h);
+          return;
+        }
+        if (h.indexOf('access_token') >= 0 || h.indexOf('type=signup') >= 0 || h.indexOf('type=email') >= 0 || s.indexOf('code=') >= 0) {
+          location.replace('verify-email.html' + s + h);
+        }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <!-- Navbar -->
+  <nav class="navbar">
+    <div class="container navbar-inner">
+      <a href="/" class="logo">
+        <img src="assets/logo.png" alt="Stude-Co" onerror="this.style.display='none'" />
+        <span>Stude-Co</span>
+      </a>
+      <ul class="nav-links">
+        <li><a href="#features">Features</a></li>
+        <li><a href="#how">How it works</a></li>
+        <li><a href="#audience">Who it's for</a></li>
+        <li><a href="#pricing">Pricing</a></li>
+      </ul>
+      <div class="nav-actions">
+        <a href="login" class="btn btn-outline btn-sm">Log in</a>
+        <a href="signup" class="btn btn-primary btn-sm">Get started</a>
+      </div>
+      <button class="mobile-menu-btn" aria-label="Menu">☰</button>
+    </div>
+  </nav>
+
+  <!-- Hero -->
+  <section class="hero">
+    <div class="container hero-grid">
+      <div class="hero-content">
+        <h1>Your campus.<br><span>Connected.</span></h1>
+        <p>
+          Stude-Co is the digital campus for secondary school and university students.
+          Collaborate on studies, share notes & equipment, get announcements,
+          and manage your student life — all tailored to <strong>your</strong> institution.
+        </p>
+        <div class="hero-cta">
+          <a href="signup" class="btn btn-primary">Join Stude-Co free</a>
+          <a href="#features" class="btn btn-secondary">Explore features</a>
+        </div>
+        <div class="hero-stats">
+          <div class="stat">
+            <strong>Student-focused</strong>
+            <span>Matched to your school or uni</span>
+          </div>
+          <div class="stat">
+            <strong>Community-minded</strong>
+            <span>Guidelines and safeguards</span>
+          </div>
+          <div class="stat">
+            <strong>Built for Africa</strong>
+            <span>Starting with Malawi</span>
+          </div>
+        </div>
+      </div>
+      <div class="hero-visual">
+        <div class="hero-card">
+          <div class="hero-card-header">
+            <div class="avatar">SC</div>
+            <div>
+              <strong style="font-size:0.95rem">Your Academic Feed</strong>
+              <div style="font-size:0.8rem;color:var(--text-muted)">Illustrative preview • Student community</div>
+            </div>
+          </div>
+          <div class="hero-feed-item">
+            <div style="font-size:0.85rem;color:var(--primary);font-weight:600;margin-bottom:0.3rem">📢 Official Announcement</div>
+            <div style="font-size:0.9rem">Share a study update, ask a question, or remind your group about an upcoming deadline.</div>
+          </div>
+          <div class="hero-feed-item">
+            <div style="font-size:0.85rem;font-weight:600;margin-bottom:0.3rem">Study Group • Anatomy</div>
+            <div style="font-size:0.9rem">Who wants to revise this topic together this week?</div>
+          </div>
+          <div class="hero-feed-item">
+            <div style="font-size:0.85rem;font-weight:600;margin-bottom:0.3rem">Marketplace</div>
+            <div style="font-size:0.9rem">Example listing: share or find learning equipment responsibly.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section class="features" id="features">
+    <div class="container">
+      <h2 class="section-title">Everything a student needs in one place</h2>
+      <p class="section-subtitle">Core tools that work today + advanced features coming soon.</p>
+      <div class="features-grid">
+        <div class="feature-card">
+          <div class="feature-icon">🏫</div>
+          <h3>Institution communities</h3>
+          <p>Join your exact school or university. See only the announcements, groups and people that matter to you.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">📰</div>
+          <h3>Academic newsfeed</h3>
+          <p>Questions, study tips, resources and official notices — filtered by programme, subject and interests.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">💬</div>
+          <h3>Messaging & study groups</h3>
+          <p>Communicate and coordinate with classmates through direct messages and class or course groups, subject to the tools enabled for your account.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">📚</div>
+          <h3>Resource library</h3>
+          <p>Discover and share lecture notes, revision guides and practice questions where resource-sharing tools are enabled for your community.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🛠️</div>
+          <h3>Equipment marketplace</h3>
+          <p>Explore peer-to-peer listings for textbooks, calculators, lab coats and other learning equipment where marketplace access is available. Users should verify listings and arrange exchanges responsibly.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">📅</div>
+          <h3>Student planner</h3>
+          <p>Timetable, assignment tracker, exam countdowns and deadline reminders in one place.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🎯</div>
+          <h3>Opportunities hub</h3>
+          <p>Scholarships, internships, competitions, campus events and research opportunities matched to you.</p>
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🤖</div>
+          <h3>AI study assistant</h3>
+          <p>Step-by-step explanations, document summaries, flashcards and revision plans adapted to your level.</p>
+          
+        </div>
+        <div class="feature-card">
+          <div class="feature-icon">🛡️</div>
+          <h3>Safety & privacy matter</h3>
+          <p>Privacy-conscious design and community rules help students interact responsibly. Review the Privacy Policy and Community Guidelines.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- How it works -->
+  <section class="how-it-works" id="how">
+    <div class="container">
+      <h2 class="section-title" style="text-align:center">How Stude-Co works</h2>
+      <p class="section-subtitle" style="text-align:center">Personalised to your institution from day one.</p>
+      <div class="steps">
+        <div class="step">
+          <div class="step-number">1</div>
+          <h3>Sign up</h3>
+          <p>Choose secondary or university, select your country & institution, and pick your class or programme.</p>
+        </div>
+        <div class="step">
+          <div class="step-number">2</div>
+          <h3>Get verified</h3>
+          <p>Follow the institution and study details available during sign-up. Verification methods may vary by institution.</p>
+        </div>
+        <div class="step">
+          <div class="step-number">3</div>
+          <h3>Join your campus</h3>
+          <p>Explore the communities and features available for your selected institution and study level.</p>
+        </div>
+        <div class="step">
+          <div class="step-number">4</div>
+          <h3>Collaborate & grow</h3>
+          <p>Ask questions, share notes, find study partners, rent equipment and stay on top of deadlines.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Audience -->
+  <section class="audience" id="audience">
+    <div class="container">
+      <h2 class="section-title" style="text-align:center">Built differently for secondary & university</h2>
+      <p class="section-subtitle" style="text-align:center">Same platform. Right rules and structure for each level.</p>
+      <div class="audience-grid">
+        <div class="audience-card">
+          <h3>🎓 Secondary school</h3>
+          <ul>
+            <li>Class & subject communities</li>
+            <li>Stronger messaging controls & safeguarding</li>
+            <li>School-approved resource & marketplace items</li>
+            <li>Age-appropriate AI explanations</li>
+            <li>Teacher / staff moderation options</li>
+            <li>Competitions & scholarships suited to age</li>
+          </ul>
+        </div>
+        <div class="audience-card">
+          <h3>🏛️ University</h3>
+          <ul>
+            <li>Programme, course & faculty groups</li>
+            <li>Broader networking with safety controls</li>
+            <li>Lecture notes, past papers & research resources</li>
+            <li>Peer tutoring & specialist study communities</li>
+            <li>Internships, research & graduate opportunities</li>
+            <li>Advanced AI subject assistance</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Pricing -->
+  <section class="pricing" id="pricing">
+    <div class="container">
+      <h2 class="section-title" style="text-align:center">Simple, student-friendly pricing</h2>
+      <p class="section-subtitle" style="text-align:center">Essential features free. Premium tools when you need them.</p>
+      <div class="pricing-grid">
+        <div class="price-card">
+          <h3>Stude-Co Free</h3>
+          <div class="price-amount">$0 <span>/ forever</span></div>
+          <ul>
+            <li>Institution community & profile</li>
+            <li>Academic feed & basic posts</li>
+            <li>Direct messaging & study groups</li>
+            <li>Browse resources & announcements</li>
+            <li>Events discovery & notifications</li>
+            <li>Reporting & core safety tools</li>
+          </ul>
+          <a href="signup" class="btn btn-outline" style="width:100%">Start free</a>
+        </div>
+        <div class="price-card featured">
+          <h3>Stude-Co Plus</h3>
+          <div class="price-amount">Coming <span>soon</span></div>
+          <ul>
+            <li>Everything in Free</li>
+            <li>Advanced AI tutoring allowances</li>
+            <li>Document summaries & flashcards</li>
+            <li>Revision planning & analytics</li>
+            <li>Larger resource storage</li>
+            <li>Enhanced project workspaces</li>
+          </ul>
+          <button class="btn btn-primary" style="width:100%" disabled>Notify me</button>
+        </div>
+        <div class="price-card">
+          <h3>Institution</h3>
+          <div class="price-amount">Custom</div>
+          <ul>
+            <li>Branded campus environment</li>
+            <li>Verified institutional announcements</li>
+            <li>Staff & moderator tools</li>
+            <li>Bulk onboarding & verification</li>
+            <li>Aggregated insights & reports</li>
+            <li>Configurable permissions</li>
+          </ul>
+          <a href="mailto:support.studeco@gmail.com" class="btn btn-outline" style="width:100%">Contact us</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Final CTA -->
+  <section class="cta-section">
+    <div class="container">
+      <h2>Ready to join your digital campus?</h2>
+      <p>Create your free account, select your institution, and start collaborating with classmates today.</p>
+      <a href="signup" class="btn btn-primary">Get started free →</a>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a href="/" class="logo">
+            <img src="assets/logo.png" alt="Stude-Co" onerror="this.style.display='none'" style="height:32px" />
+            <span style="color:white">Stude-Co</span>
+          </a>
+          <p>The digital campus for every student — secondary school and university. Built for collaboration, safety and real academic value.</p>
+        </div>
+        <div>
+          <h4>Product</h4>
+          <ul>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#pricing">Pricing</a></li>
+            <li><a href="signup">Sign up</a></li>
+            <li><a href="login">Log in</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Support</h4>
+          <ul>
+            <li><a href="about">About</a></li>
+            <li><a href="guidelines">Guidelines</a></li>
+            <li><a href="privacy">Privacy</a></li>
+            <li><a href="mailto:support.studeco@gmail.com">Contact</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Legal</h4>
+          <ul>
+            <li><a href="terms">Terms</a></li>
+            <li><a href="privacy">Privacy policy</a></li>
+            <li><a href="guidelines">Community guidelines</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© 2026 Stude-Co. All rights reserved. <span>Founded, authored and published by Celma Tech Foundation.</span></span>
+        <span>Made for students in Malawi and beyond. Developed and published by <strong>Celma Tech Foundation</strong>.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="js/config.js"></script>
+  <script>
+    const menuButton = document.querySelector('.mobile-menu-btn');
+    const navLinks = document.querySelector('.nav-links');
+    menuButton?.setAttribute('aria-expanded', 'false');
+    menuButton?.addEventListener('click', () => {
+      const isOpen = navLinks?.classList.toggle('is-open') ?? false;
+      menuButton.setAttribute('aria-expanded', String(isOpen));
+      menuButton.setAttribute('aria-label', isOpen ? 'Close menu' : 'Open menu');
+      menuButton.textContent = isOpen ? '×' : '☰';
+    });
+    navLinks?.querySelectorAll('a').forEach(link => link.addEventListener('click', () => {
+      navLinks.classList.remove('is-open');
+      menuButton?.setAttribute('aria-expanded', 'false');
+      if (menuButton) { menuButton.textContent = '☰'; menuButton.setAttribute('aria-label', 'Open menu'); }
+    }));
+  </script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () {});
+      });
+    }
+  </script>
+</body>
+</html>

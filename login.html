@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="theme-color" content="#1a56db" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Log in – Stude-Co</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="icon" href="assets/logo-sm.png" type="image/png" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <div class="auth-page">
+    <div class="auth-card">
+      <a href="/" class="logo">
+        <img src="assets/logo-sm.png" alt="Stude-Co" onerror="this.style.display='none'" />
+        <span>Stude-Co</span>
+      </a>
+      <h1>Welcome back</h1>
+      <p class="subtitle">Log in to your digital campus</p>
+      <div class="error-msg" id="errorMsg"></div>
+      <div class="error-msg" id="successMsg" style="background:#ecfdf5;color:#065f46;display:none"></div>
+
+      <form id="loginForm">
+        <div class="form-group">
+          <label>Email address</label>
+          <input type="email" id="email" required placeholder="you@example.com" autocomplete="email" />
+        </div>
+        <div class="form-group">
+          <label>Password</label>
+          <input type="password" id="password" required placeholder="Your password" autocomplete="current-password" />
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem;font-size:0.9rem">
+          <label style="display:flex;align-items:center;gap:0.4rem;cursor:pointer">
+            <input type="checkbox" id="remember" /> Remember me
+          </label>
+          <a href="#" id="forgotLink">Forgot password?</a>
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%" id="submitBtn">Log in</button>
+      </form>
+
+      <form id="forgotForm" style="display:none">
+        <p style="font-size:0.9rem;color:var(--text-muted);margin-bottom:1rem">
+          We will email a secure link. After you open it, you will land on the
+          <strong>reset password</strong> page to choose a new password.
+        </p>
+        <div class="form-group">
+          <label>Email address</label>
+          <input type="email" id="forgotEmail" required placeholder="you@example.com" />
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%" id="forgotBtn">Send reset link</button>
+        <button type="button" class="btn btn-outline" style="width:100%;margin-top:0.5rem" id="backToLogin">Back to login</button>
+      </form>
+
+      <div id="oauthSection">
+        <div style="display:flex;align-items:center;gap:0.75rem;margin:1.25rem 0;color:var(--text-muted);font-size:0.85rem">
+          <div style="flex:1;height:1px;background:var(--border)"></div> or
+          <div style="flex:1;height:1px;background:var(--border)"></div>
+        </div>
+        <button type="button" class="google-btn" id="googleBtn">Continue with Google</button>
+        <a href="download" class="btn btn-outline" style="width:100%;margin-top:0.75rem">Download app</a>
+      </div>
+
+      <p class="auth-footer" id="authFooter">
+        Don’t have an account? <a href="signup">Sign up free</a><br>
+        <a href="terms">Terms</a> · <a href="privacy">Privacy</a>
+      </p>
+      <p style="text-align:center;font-size:0.8rem;color:var(--text-muted);margin-top:1rem">
+        Help: <a href="mailto:support.studeco@gmail.com">support.studeco@gmail.com</a> ·
+        <a href="https://wa.me/265896144664">+265 896 144 664</a>
+      </p>
+    </div>
+  </div>
+  <script src="js/config.js"></script>
+  <script>
+    (function () {
+      var p = new URLSearchParams(location.search);
+      if (p.get('verified') === '1') {
+        document.addEventListener('DOMContentLoaded', function () {
+          var s = document.getElementById('successMsg');
+          if (s) {
+            s.style.display = 'block';
+            s.textContent = 'Email confirmed. You can log in now.';
+          }
+        });
+      }
+    })();
+  </script>
+  <script src="js/auth.js"></script>
+  <script>
+    // Already signed in → go to dashboard (unless suspended)
+    (async function redirectIfLoggedIn() {
+      try {
+        if (StudeCoAuth.hasRealKeys && StudeCoAuth.hasRealKeys()) {
+          await StudeCoAuth.restoreSession();
+        }
+        if (StudeCoAuth.isLoggedIn && StudeCoAuth.isLoggedIn()) {
+          var u = StudeCoAuth.getCurrentUser();
+          if (u && u.is_suspended) return;
+          if (StudeCoAuth.emailVerificationRequired && StudeCoAuth.emailVerificationRequired() && StudeCoAuth.needsEmailVerification && StudeCoAuth.needsEmailVerification(u)) {
+            location.href = 'verify-email.html';
+            return;
+          }
+          location.replace('dashboard');
+        }
+      } catch (e) {}
+    })();
+
+    const err = document.getElementById('errorMsg');
+    const ok = document.getElementById('successMsg');
+    function showErr(m) { err.textContent = m; err.style.display = 'block'; ok.style.display = 'none'; }
+    if (new URLSearchParams(location.search).get('suspended') === '1') {
+      showErr('This account has been suspended. Contact support if you believe this is an error.');
+    }
+    function showOk(m) { ok.textContent = m; ok.style.display = 'block'; err.style.display = 'none'; }
+
+    document.getElementById('loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('submitBtn');
+      btn.disabled = true; btn.textContent = 'Logging in…';
+      try {
+        const result = await StudeCoAuth.signIn(
+          document.getElementById('email').value.trim(),
+          document.getElementById('password').value
+        );
+        if (result.needsVerification) {
+          try { sessionStorage.setItem('studeco_pending_email', document.getElementById('email').value.trim()); } catch (e) {}
+          location.href = 'verify-email.html';
+          return;
+        }
+        if (result.success) {
+          if (result.needsCompletion) location.href = 'dashboard#complete-profile';
+          else location.href = 'dashboard';
+        } else showErr(result.message || 'Invalid email or password.');
+      } catch (ex) { showErr(ex.message); }
+      finally { btn.disabled = false; btn.textContent = 'Log in'; }
+    });
+
+    document.getElementById('forgotLink').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.getElementById('loginForm').style.display = 'none';
+      document.getElementById('oauthSection').style.display = 'none';
+      document.getElementById('forgotForm').style.display = 'block';
+      document.querySelector('h1').textContent = 'Reset password';
+      document.querySelector('.subtitle').textContent = 'We email a link that opens the secure reset page';
+    });
+    document.getElementById('backToLogin').addEventListener('click', () => location.reload());
+
+    document.getElementById('forgotForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('forgotBtn');
+      btn.disabled = true; btn.textContent = 'Sending…';
+      try {
+        const result = await StudeCoAuth.resetPassword(document.getElementById('forgotEmail').value.trim());
+        if (result.needsVerification) {
+          try { sessionStorage.setItem('studeco_pending_email', document.getElementById('email').value.trim()); } catch (e) {}
+          location.href = 'verify-email.html';
+          return;
+        }
+        if (result.success) showOk(result.message + ' Open the link on this device to set a new password.');
+        else showErr(result.message);
+      } catch (ex) { showErr(ex.message); }
+      finally { btn.disabled = false; btn.textContent = 'Send reset link'; }
+    });
+
+    document.getElementById('googleBtn').addEventListener('click', async () => {
+      const result = await StudeCoAuth.signInWithGoogle();
+      if (!result.success) showErr(result.message);
+    });
+  </script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () {});
+      });
+    }
+  </script>
+</body>
+</html>

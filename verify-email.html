@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1a56db" />
+  <title>Confirm email – Stude-Co</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="icon" href="assets/logo-sm.png" type="image/png" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <div class="auth-page">
+    <div class="auth-card">
+      <a href="index.html" class="logo">
+        <img src="assets/logo-sm.png" alt="" width="32" height="32" />
+        <span>Stude-Co</span>
+      </a>
+      <h1 id="pageTitle">Confirm your email</h1>
+      <p class="subtitle" id="subtitle">
+        We sent a confirmation link. Open it on this device, then continue below.
+      </p>
+      <div class="error-msg" id="errorMsg"></div>
+      <div class="error-msg" id="infoMsg" style="background:#eff6ff;color:#1e40af;display:none"></div>
+      <div class="error-msg" id="successMsg" style="background:#ecfdf5;color:#065f46;display:none"></div>
+
+      <div class="form-group">
+        <label for="email">Email</label>
+        <input type="email" id="email" placeholder="you@example.com" autocomplete="email" />
+      </div>
+
+      <button type="button" class="btn btn-primary" style="width:100%" id="resendBtn">Resend confirmation email</button>
+      <button type="button" class="btn btn-outline" style="width:100%;margin-top:0.75rem" id="checkBtn">I’ve confirmed — continue</button>
+      <p class="auth-footer">
+        <a href="login.html">Back to login</a>
+      </p>
+    </div>
+  </div>
+  <script src="js/config.js"></script>
+  <script src="js/auth.js"></script>
+  <script>
+    const err = document.getElementById('errorMsg');
+    const info = document.getElementById('infoMsg');
+    const ok = document.getElementById('successMsg');
+    function showErr(m) { err.textContent = m; err.style.display = 'block'; info.style.display = 'none'; ok.style.display = 'none'; }
+    function showInfo(m) { info.textContent = m; info.style.display = 'block'; err.style.display = 'none'; ok.style.display = 'none'; }
+    function showOk(m) { ok.textContent = m; ok.style.display = 'block'; err.style.display = 'none'; info.style.display = 'none'; }
+
+    if (!StudeCoAuth.emailVerificationRequired()) {
+      location.href = 'dashboard.html';
+    }
+
+    try {
+      const pending = sessionStorage.getItem('studeco_pending_email');
+      const u = StudeCoAuth.getCurrentUser();
+      if (pending) document.getElementById('email').value = pending;
+      else if (u && u.email) document.getElementById('email').value = u.email;
+    } catch (e) {}
+
+    async function tryContinue() {
+      const res = await StudeCoAuth.checkEmailConfirmationStatus();
+      if (res.success) {
+        showOk('Email confirmed. Opening your dashboard…');
+        setTimeout(function () { location.href = 'dashboard.html'; }, 800);
+        return;
+      }
+      if (res.needsLogin) {
+        showInfo(res.message || 'Log in after confirming your email.');
+        return;
+      }
+      showErr(res.message || 'Not confirmed yet. Open the link in your email first.');
+    }
+
+    /**
+     * Supabase confirmation links land here with:
+     *   #access_token=...&type=signup
+     * or PKCE ?code=...
+     * Exchange into a session, then go to dashboard if confirmed.
+     */
+    (async function bootFromEmailLink() {
+      const c = StudeCoAuth.getClient && StudeCoAuth.getClient();
+      if (!c) return;
+
+      try {
+        const hash = window.location.hash || '';
+        const search = window.location.search || '';
+
+        // Hash tokens (implicit flow)
+        if (hash.includes('access_token') || hash.includes('type=signup') || hash.includes('type=email')) {
+          showInfo('Confirming your email…');
+          const params = new URLSearchParams(hash.replace(/^#/, ''));
+          const access_token = params.get('access_token');
+          const refresh_token = params.get('refresh_token');
+          if (access_token && refresh_token) {
+            const { error: setErr } = await c.auth.setSession({ access_token, refresh_token });
+            if (setErr) {
+              showErr(setErr.message || 'Could not complete confirmation. Try logging in.');
+              return;
+            }
+          } else {
+            // Let supabase-js parse the hash
+            await c.auth.getSession();
+          }
+          try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+        }
+
+        // PKCE code exchange (if present)
+        if (search.includes('code=')) {
+          showInfo('Confirming your email…');
+          const { error: exchErr } = await c.auth.exchangeCodeForSession(window.location.href);
+          if (exchErr) {
+            // Some projects still use hash; ignore if already have session
+            const { data: s } = await c.auth.getSession();
+            if (!s?.session) {
+              showErr(exchErr.message || 'Could not complete confirmation.');
+              return;
+            }
+          }
+          try { history.replaceState(null, '', location.pathname); } catch (e) {}
+        }
+
+        await StudeCoAuth.restoreSession();
+        const { data: sess } = await c.auth.getSession();
+        const authUser = sess?.session?.user;
+        if (authUser && (authUser.email_confirmed_at || authUser.confirmed_at)) {
+          await StudeCoAuth.syncEmailVerifiedFromAuth(authUser);
+          showOk('Email confirmed successfully. Taking you to the dashboard…');
+          setTimeout(function () { location.href = 'dashboard.html'; }, 1000);
+          return;
+        }
+
+        const u = StudeCoAuth.getCurrentUser();
+        if (u && !StudeCoAuth.needsEmailVerification(u)) {
+          location.href = 'dashboard.html';
+        }
+      } catch (ex) {
+        console.warn('verify-email boot', ex);
+      }
+    })();
+
+    document.getElementById('resendBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('resendBtn');
+      const email = document.getElementById('email').value.trim();
+      if (!email) return showErr('Enter your email address');
+      btn.disabled = true;
+      try {
+        const res = await StudeCoAuth.requestEmailVerification(email);
+        if (res.success) showInfo(res.message + ' The link will open this page when you confirm.');
+        else showErr(res.message || 'Could not resend');
+      } catch (ex) { showErr(ex.message); }
+      finally { btn.disabled = false; }
+    });
+
+    document.getElementById('checkBtn').addEventListener('click', () => tryContinue());
+  </script>
+</body>
+</html>

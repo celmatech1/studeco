@@ -1,0 +1,30 @@
+User-agent: *
+Allow: /
+Allow: /about
+Allow: /guidelines
+Allow: /terms
+Allow: /privacy
+Allow: /download
+Allow: /assets/
+
+Disallow: /admin
+Disallow: /admin.html
+Disallow: /dashboard
+Disallow: /dashboard.html
+Disallow: /login
+Disallow: /login.html
+Disallow: /signup
+Disallow: /signup.html
+Disallow: /reset-password
+Disallow: /verify-email
+Disallow: /messages
+Disallow: /messages.html
+Disallow: /profile
+Disallow: /profile.html
+Disallow: /planner
+Disallow: /ai
+Disallow: /ai.html
+Disallow: /post.html
+Disallow: /api/
+
+Sitemap: https://stude-co.web.app/sitemap.xml

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1a56db">
+  <meta name="description" content="Get Stude-Co on your device and stay connected with your student community, learning resources and campus life.">
+  <title>Download Stude-Co | Your campus, connected</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="icon" href="assets/logo-sm.png" type="image/png">
+  <style>
+    .download-hero{position:relative;overflow:hidden;padding:4.5rem 0 3.5rem;background:linear-gradient(135deg,#eef4ff 0%,#f8fbff 55%,#ecfdf5 100%);border-bottom:1px solid var(--border)}
+    .download-hero:after{content:"";position:absolute;width:260px;height:260px;border-radius:50%;right:-80px;top:-100px;background:rgba(26,86,219,.08);pointer-events:none}
+    .download-hero .container{position:relative;z-index:1}
+    .eyebrow{display:inline-block;color:var(--primary);font-weight:800;font-size:.78rem;letter-spacing:.13em;text-transform:uppercase;margin-bottom:.8rem}
+    .download-hero h1{max-width:800px;font-size:clamp(2.3rem,6vw,4.2rem);line-height:1.08;letter-spacing:-.055em;margin-bottom:1.1rem}
+    .download-hero h1 span{color:var(--primary)}
+    .lead{max-width:720px;color:var(--text-muted);font-size:1.1rem}
+    .download-wrap{padding:2.5rem 0 3.5rem}
+    .download-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.2rem;align-items:stretch}
+    .download-card{background:var(--card);border:1px solid var(--border);border-radius:18px;padding:1.6rem;box-shadow:var(--shadow);display:flex;flex-direction:column;align-items:flex-start;min-height:300px}
+    .platform-icon{width:54px;height:54px;display:grid;place-items:center;border-radius:15px;background:var(--primary-light);color:var(--primary);font-size:1.65rem;margin-bottom:1.1rem}
+    .download-card h2{font-size:1.3rem;margin-bottom:.5rem}
+    .download-card p{color:var(--text-muted);margin-bottom:1rem}
+    .download-card ul{padding-left:1.2rem;color:var(--text-muted);margin:0 0 1.4rem}
+    .download-card li{margin:.35rem 0}
+    .download-card .btn{margin-top:auto}
+    .notice{margin-top:1.2rem;padding:1rem 1.1rem;border:1px solid #f5d58b;background:#fff8e6;border-radius:12px;color:#704b00;font-size:.93rem}
+    .steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin-top:2rem}
+    .step{padding:1.2rem;border:1px solid var(--border);border-radius:14px;background:var(--card)}
+    .step-number{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;background:var(--primary-light);color:var(--primary);font-weight:800;margin-bottom:.7rem}
+    .step h3{font-size:1rem;margin-bottom:.35rem}.step p{font-size:.92rem;color:var(--text-muted)}
+    .download-footer{border-top:1px solid var(--border);padding:1.5rem 0;color:var(--text-muted);font-size:.9rem}
+    .download-footer .footer-inner{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap}
+    .download-footer nav{display:flex;gap:1rem;flex-wrap:wrap}
+    @media(max-width:760px){.download-grid,.steps{grid-template-columns:1fr}.download-hero{padding:3.2rem 0 2.7rem}.download-card{min-height:unset}}
+  </style>
+</head>
+<body>
+  <nav class="navbar" aria-label="Main navigation">
+    <div class="container navbar-inner">
+      <a href="/" class="logo"><img src="assets/logo.png" alt="Stude-Co logo" onerror="this.style.display='none'"><span>Stude-Co</span></a>
+      <div class="nav-actions">
+        <a href="/" class="btn btn-outline btn-sm">Home</a>
+        <a href="signup" class="btn btn-primary btn-sm">Get started</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="download-hero">
+    <div class="container">
+      <span class="eyebrow">Take Stude-Co with you</span>
+      <h1>Your student community.<br><span>Wherever you are.</span></h1>
+      <p class="lead">Connect with your student community, keep up with learning conversations, discover useful resources and organise your academic life with Stude-Co. Choose the way you want to access it below.</p>
+    </div>
+  </header>
+
+  <main class="container download-wrap">
+    <div class="download-grid">
+      <section class="download-card" aria-labelledby="android-title">
+        <div class="platform-icon" aria-hidden="true">↓</div>
+        <h2 id="android-title">Stude-Co for Android</h2>
+        <p>Download the Android app package when an official release is available. Install only packages published by Stude-Co.</p>
+        <ul>
+          <li>Designed for compatible Android devices</li>
+          <li>Keep your downloaded installer for future use</li>
+          <li>Check release notes before installing updates</li>
+        </ul>
+        <!-- Upload your signed APK to studeco/downloads/studeco-android.apk, or change this href to your official APK URL. -->
+        <a class="btn btn-primary" href="https://www.appcreator24.com/app4259412-k3wcq0">Download for Android</a>
+      </section>
+
+      <section class="download-card" aria-labelledby="web-title">
+        <div class="platform-icon" aria-hidden="true">↗</div>
+        <h2 id="web-title">Use Stude-Co on the web</h2>
+        <p>Start using Stude-Co in your browser—no separate installer is needed to access the website.</p>
+        <ul>
+          <li>Works on supported desktop and mobile browsers</li>
+          <li>Sign in to access your account</li>
+          <li>Use the same official website address each time</li>
+        </ul>
+        <a class="btn btn-primary" href="login">Open Stude-Co</a>
+      </section>
+    </div>
+
+    <section aria-labelledby="steps-title" style="margin-top:2.7rem">
+      <span class="eyebrow">Getting started</span>
+      <h2 id="steps-title" style="font-size:clamp(1.5rem,3vw,2rem);letter-spacing:-.03em;margin-bottom:.5rem">Three simple steps</h2>
+      <p style="color:var(--text-muted);max-width:700px">Get started safely and make sure you are using the official Stude-Co service.</p>
+      <div class="steps">
+        <article class="step"><div class="step-number">1</div><h3>Choose your platform</h3><p>Use the website now, or download the Android installer once the official app package has been uploaded.</p></article>
+        <article class="step"><div class="step-number">2</div><h3>Create an account or log in</h3><p>Use your own account details and select the student community options available to you.</p></article>
+        <article class="step"><div class="step-number">3</div><h3>Join in responsibly</h3><p>Respect other students, protect your account and follow the community guidelines.</p></article>
+      </div>
+    </section>
+
+    <section style="margin-top:2.5rem;padding:1.5rem;border:1px solid var(--border);border-radius:16px;background:var(--card)">
+      <h2 style="font-size:1.2rem;margin-bottom:.45rem">Download and account safety</h2>
+      <p style="color:var(--text-muted)">Only install Stude-Co files from an official source. Never share your password or verification codes. If Android warns that an APK is unfamiliar, verify that you obtained it from the official Stude-Co website before proceeding. Review our <a href="privacy">Privacy Policy</a>, <a href="terms">Terms</a> and <a href="guidelines">Community Guidelines</a>.</p>
+      <p style="margin-top:1rem"><a class="btn btn-outline" href="about">Learn about Stude-Co</a> <a class="btn btn-primary" href="signup">Create an account</a></p>
+    </section>
+  </main>
+
+  <footer class="download-footer"><div class="container footer-inner"><span><strong>Stude-Co</strong> · Your campus, connected. © 2026 Stude-Co</span><nav aria-label="Footer navigation"><a href="about">About</a><a href="privacy">Privacy</a><a href="guidelines">Guidelines</a><a href="terms">Terms</a></nav></div></footer>
+</body>
+</html>

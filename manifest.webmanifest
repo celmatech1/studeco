@@ -1,0 +1,31 @@
+{
+  "name": "Stude-Co \u2013 Student Campus Network",
+  "short_name": "Stude-Co",
+  "description": "Student social, academic and professional networking for secondary and university students in Malawi and beyond.",
+  "start_url": "/dashboard.html",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f766e",
+  "lang": "en",
+  "icons": [
+    {
+      "src": "assets/logo-sm.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ],
+  "orientation": "portrait-primary",
+  "categories": [
+    "education",
+    "social",
+    "productivity"
+  ]
+}
