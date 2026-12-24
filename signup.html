@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="theme-color" content="#1a56db" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="author" content="Celma Tech">
+  <meta name="keywords" content="Stude-Co signup, create student account Malawi, university registration, secondary school app, free student network, Celma Tech, KUHES, UNIMA, MUBAS">
   <title>Sign up – Stude-Co</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/styles.css" />
@@ -82,6 +84,7 @@
     </div>
   </div>
   <script src="js/config.js"></script>
+  <script src="js/download-banner.js"></script>
     <script src="js/auth.js"></script>
   <script>
     (async function redirectIfLoggedIn() {
@@ -90,7 +93,15 @@
         if (StudeCoAuth.isLoggedIn && StudeCoAuth.isLoggedIn()) {
           var u = StudeCoAuth.getCurrentUser();
           if (u && u.is_suspended) return;
-          if (StudeCoAuth.emailVerificationRequired && StudeCoAuth.emailVerificationRequired() && StudeCoAuth.needsEmailVerification && StudeCoAuth.needsEmailVerification(u)) {
+          var authUser = null;
+          try {
+            var c = StudeCoAuth.getClient && StudeCoAuth.getClient();
+            if (c) {
+              var sess = await c.auth.getSession();
+              authUser = sess && sess.data && sess.data.session && sess.data.session.user;
+            }
+          } catch (e2) {}
+          if (StudeCoAuth.needsEmailVerification && StudeCoAuth.needsEmailVerification(u, authUser)) {
             location.replace('verify-email.html');
             return;
           }

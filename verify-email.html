@@ -13,7 +13,7 @@
 <body>
   <div class="auth-page">
     <div class="auth-card">
-      <a href="index.html" class="logo">
+      <a href="index" class="logo">
         <img src="assets/logo-sm.png" alt="" width="32" height="32" />
         <span>Stude-Co</span>
       </a>
@@ -33,7 +33,7 @@
       <button type="button" class="btn btn-primary" style="width:100%" id="resendBtn">Resend confirmation email</button>
       <button type="button" class="btn btn-outline" style="width:100%;margin-top:0.75rem" id="checkBtn">I’ve confirmed — continue</button>
       <p class="auth-footer">
-        <a href="login.html">Back to login</a>
+        <a href="login">Back to login</a>
       </p>
     </div>
   </div>
@@ -48,7 +48,7 @@
     function showOk(m) { ok.textContent = m; ok.style.display = 'block'; err.style.display = 'none'; info.style.display = 'none'; }
 
     if (!StudeCoAuth.emailVerificationRequired()) {
-      location.href = 'dashboard.html';
+      location.href = 'dashboard';
     }
 
     try {
@@ -62,7 +62,7 @@
       const res = await StudeCoAuth.checkEmailConfirmationStatus();
       if (res.success) {
         showOk('Email confirmed. Opening your dashboard…');
-        setTimeout(function () { location.href = 'dashboard.html'; }, 800);
+        setTimeout(function () { location.href = 'dashboard'; }, 800);
         return;
       }
       if (res.needsLogin) {
@@ -126,13 +126,13 @@
         if (authUser && (authUser.email_confirmed_at || authUser.confirmed_at)) {
           await StudeCoAuth.syncEmailVerifiedFromAuth(authUser);
           showOk('Email confirmed successfully. Taking you to the dashboard…');
-          setTimeout(function () { location.href = 'dashboard.html'; }, 1000);
+          setTimeout(function () { location.href = 'dashboard'; }, 1000);
           return;
         }
 
         const u = StudeCoAuth.getCurrentUser();
         if (u && !StudeCoAuth.needsEmailVerification(u)) {
-          location.href = 'dashboard.html';
+          location.href = 'dashboard';
         }
       } catch (ex) {
         console.warn('verify-email boot', ex);

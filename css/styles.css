@@ -3853,3 +3853,157 @@ input:focus, select:focus, textarea:focus {
   font-size: 0.9em;
 }
 .ai-msg.bot .ai-msg-bubble.ai-rich { max-width: min(92%, 640px); }
+
+/* =========================================================
+   Messages layout fix – composer always reachable, thread scrolls
+   ========================================================= */
+.msg-shell {
+  display: grid;
+  grid-template-columns: minmax(240px, 300px) 1fr;
+  height: calc(100dvh - var(--topbar-height, 56px) - var(--studeco-dl-h, 0px) - 1.5rem);
+  max-height: calc(100dvh - var(--topbar-height, 56px) - var(--studeco-dl-h, 0px) - 1.5rem);
+  min-height: 360px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  align-self: stretch;
+}
+
+.msg-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.msg-conv-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.msg-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.msg-header {
+  flex-shrink: 0;
+}
+
+.msg-thread {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 1rem 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.msg-composer {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  position: relative;
+  z-index: 2;
+}
+
+.msg-composer input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  border-radius: 999px;
+  padding: 0.7rem 1rem;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 1rem;
+}
+
+@media (max-width: 800px) {
+  .msg-shell {
+    grid-template-columns: 1fr;
+    height: calc(100dvh - var(--topbar-height, 56px) - var(--bottom-nav-height, 60px) - var(--studeco-dl-h, 0px) - 0.75rem);
+    max-height: calc(100dvh - var(--topbar-height, 56px) - var(--bottom-nav-height, 60px) - var(--studeco-dl-h, 0px) - 0.75rem);
+    border-radius: 12px;
+  }
+  .msg-sidebar {
+    max-height: none;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  /* When a chat is open, hide list and fill height with thread + composer */
+  .msg-shell.chat-open .msg-sidebar {
+    display: none !important;
+  }
+  .msg-shell.chat-open .msg-main {
+    display: flex !important;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+  }
+  .msg-shell.chat-open .msg-thread {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .msg-shell.chat-open .msg-composer {
+    flex-shrink: 0;
+  }
+  .msg-composer {
+    padding-bottom: max(0.85rem, env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Content area should not force messages below the fold */
+.content.content-area:has(.msg-shell),
+.content-area:has(.msg-shell) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 0.5rem !important;
+  overflow: hidden;
+}
+
+/* =========================================================
+   Download banner on app shell – clear of fixed sidebar
+   ========================================================= */
+body:has(.dashboard) .studeco-dl-banner {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  margin-left: var(--sidebar-width, 260px);
+  width: calc(100% - var(--sidebar-width, 260px));
+  box-sizing: border-box;
+}
+
+@media (max-width: 900px) {
+  body:has(.dashboard) .studeco-dl-banner {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+/* Push fixed sidebar below banner when banner is visible on desktop */
+body:has(.dashboard):has(.studeco-dl-banner:not(.is-hidden)) .sidebar {
+  top: var(--studeco-dl-h, 0px);
+  height: calc(100% - var(--studeco-dl-h, 0px));
+  bottom: auto;
+}
+

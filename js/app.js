@@ -392,9 +392,18 @@
       if (url) return '<div class="' + cls + '"><img src="' + escapeHtml(url) + '" alt=""></div>';
       return '<div class="' + cls + '">' + initials(name) + "</div>";
     }
+    function presenceOf(p) {
+      if (!p) return null;
+      return p.last_seen || p.last_seen_at || null;
+    }
     function isOnline(lastSeen) {
       if (!lastSeen) return false;
-      return (Date.now() - new Date(lastSeen).getTime()) < 5 * 60 * 1000;
+      try {
+        var t = new Date(lastSeen).getTime();
+        if (!t || isNaN(t)) return false;
+        // Active within last 3 minutes counts as online (web + Android heartbeats)
+        return (Date.now() - t) < 3 * 60 * 1000;
+      } catch (e) { return false; }
     }
 
     // User chip
@@ -598,7 +607,15 @@
       }
     } catch (e) {}
 
-    setInterval(refreshNotifBadge, 60000);
+    setInterval(refreshNotifBadge, 20000);
+    // Presence heartbeat every 45s so last active stays in sync with the Android app
+    if (StudeCoAuth.touchPresence) {
+      StudeCoAuth.touchPresence();
+      setInterval(function () { StudeCoAuth.touchPresence(); }, 45000);
+    }
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible" && StudeCoAuth.touchPresence) StudeCoAuth.touchPresence();
+    });
 
     function closeNotifPanel() {
       var panel = document.getElementById("notifPanel");
@@ -1319,7 +1336,7 @@
           "<div><h2 style=\"font-size:1.35rem\">" + escapeHtml(p.full_name) + "</h2>" +
           '<p style="color:var(--text-muted)">' + escapeHtml(p.programme || "") + "</p>" +
           '<p style="font-size:0.85rem;color:var(--text-muted)">' + escapeHtml(instLabel(p.institution)) + " · " + (p.education_level === "secondary" ? "Secondary" : "University") + "</p>" +
-          (p.last_seen ? '<p style="font-size:0.8rem;margin-top:0.25rem"><span class="online-dot' + (isOnline(p.last_seen) ? " on" : "") + '"></span>' + (isOnline(p.last_seen) ? "Online" : "Last seen " + timeAgo(p.last_seen)) + "</p>" : "") +
+          (presenceOf(p) ? '<p style="font-size:0.8rem;margin-top:0.25rem"><span class="online-dot' + (isOnline(presenceOf(p)) ? " on" : "") + '"></span>' + (isOnline(presenceOf(p)) ? "Online" : "Last seen " + timeAgo(presenceOf(p))) + "</p>" : "") +
           "</div></div>" +
           (p.bio ? '<p style="margin-top:1rem">' + escapeHtml(p.bio) + "</p>" : "") +
           '<div class="profile-card-actions">' + friendBtn +
@@ -2033,7 +2050,7 @@
         }
         list.innerHTML = convs.map(function (c) {
           var name = (c.other && c.other.full_name) || c.title || "Chat";
-          var online = isOnline(c.other && c.other.last_seen);
+          var online = isOnline(presenceOf(c.other));
           var preview = c.last_message || c.preview || "Tap to open";
           var active = activeConv === c.id ? " active" : "";
           var unread = c.unread_count || 0;
@@ -2081,7 +2098,7 @@
         var conv = convs.find(function (c) { return c.id === id; });
         var otherName = (conv && conv.other && conv.other.full_name) || "Conversation";
         var otherId = conv && conv.other && conv.other.id;
-        var online = conv && conv.other ? isOnline(conv.other.last_seen) : false;
+        var online = conv && conv.other ? isOnline(presenceOf(conv.other)) : false;
         var blocked = false;
         if (otherId && StudeCoDB.isBlockedEitherWay) {
           try { blocked = await StudeCoDB.isBlockedEitherWay(otherId); } catch (e) {}

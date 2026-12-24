@@ -107,7 +107,18 @@ const StudeCoAuth = (function () {
   /** True when Supabase Auth has confirmed the email (or feature is off). */
   function isAuthEmailConfirmed(authUser) {
     if (!authUser) return false;
-    return !!(authUser.email_confirmed_at || authUser.confirmed_at);
+    if (authUser.email_confirmed_at || authUser.confirmed_at) return true;
+    // Google / OAuth identities are treated as verified — do not send them to verify-email
+    try {
+      var provider = (authUser.app_metadata && (authUser.app_metadata.provider || (authUser.app_metadata.providers && authUser.app_metadata.providers[0]))) || '';
+      if (provider && String(provider).toLowerCase() !== 'email') return true;
+      var identities = authUser.identities || [];
+      for (var i = 0; i < identities.length; i++) {
+        var ip = identities[i] && identities[i].provider;
+        if (ip && String(ip).toLowerCase() !== 'email') return true;
+      }
+    } catch (e) {}
+    return false;
   }
 
   /**
@@ -393,7 +404,11 @@ const StudeCoAuth = (function () {
     });
     saveLocal(user);
     // touch last_seen
-    c.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', user.id).then(() => {});
+    // Write both column names so web + Android (last_seen_at) stay in sync
+    var _now = new Date().toISOString();
+    c.from('profiles').update({ last_seen: _now, last_seen_at: _now, is_online: true }).eq('id', user.id).then(function () {}).catch(function () {
+      c.from('profiles').update({ last_seen: _now }).eq('id', user.id).then(function () {});
+    });
     return { success: true, user, needsCompletion: needsProfileCompletion(user) };
   }
 
@@ -408,13 +423,13 @@ const StudeCoAuth = (function () {
     const c = getClient();
     if (!c) return { success: false, message: 'Configure Supabase keys first' };
     const base = authRedirectBase();
-    // Land on dashboard.html so the app shell can run email-gate + restoreSession.
-    // Also allow bare /dashboard if the host has rewrites.
+    // Always return to the app shell (never verify-email). Google accounts are OAuth-verified.
+    // Supabase Auth → URL Configuration must allow this exact redirectTo (and /dashboard without .html).
     const { error } = await c.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: base + '/dashboard.html',
-        queryParams: { access_type: 'offline', prompt: 'consent' }
+        redirectTo: base + '/dashboard.html?oauth=google',
+        queryParams: { access_type: 'offline', prompt: 'select_account' }
       }
     });
     if (error) return { success: false, message: error.message };
@@ -571,7 +586,11 @@ const StudeCoAuth = (function () {
     user._emailConfirmedByAuth = isAuthEmailConfirmed(authUser);
     // Server is source of truth for privileged fields — never trust older local cache
     saveLocal(user);
-    c.from('profiles').update({ last_seen: new Date().toISOString() }).eq('id', user.id).then(() => {});
+    // Write both column names so web + Android (last_seen_at) stay in sync
+    var _now = new Date().toISOString();
+    c.from('profiles').update({ last_seen: _now, last_seen_at: _now, is_online: true }).eq('id', user.id).then(function () {}).catch(function () {
+      c.from('profiles').update({ last_seen: _now }).eq('id', user.id).then(function () {});
+    });
     // Live updates when admin changes this user's row
     try { subscribeOwnProfile(user.id); } catch (e) {}
     return user;
@@ -670,11 +689,28 @@ const StudeCoAuth = (function () {
     return { ok: true };
   }
 
+
+  /** Heartbeat presence so web + Android share online / last active. */
+  async function touchPresence() {
+    const c = getClient();
+    const current = getCurrentUser();
+    if (!c || !current || !current.id) return;
+    const now = new Date().toISOString();
+    try {
+      const { error } = await c.from('profiles').update({ last_seen: now, last_seen_at: now, is_online: true }).eq('id', current.id);
+      if (error) {
+        await c.from('profiles').update({ last_seen: now }).eq('id', current.id);
+      }
+    } catch (e) {
+      try { await c.from('profiles').update({ last_seen: now }).eq('id', current.id); } catch (e2) {}
+    }
+  }
+
   return {
     getClient, hasRealKeys, signUp, signIn, signInWithGoogle, resetPassword, updatePassword, validateUniversityEmail,
     completeProfile, updateProfile, uploadAvatar, signOut, getCurrentUser, isLoggedIn, hasValidSession,
     requireAuth, restoreSession, needsProfileCompletion, fetchProfile, mapProfile, sanitizeProfileUpdates,
-    needsEmailVerification, requestEmailVerification, verifyEmailCode, checkEmailConfirmationStatus, emailVerificationRequired, isAuthEmailConfirmed, syncEmailVerifiedFromAuth, ensureEmailConfirmedOrRedirect,
+    needsEmailVerification, requestEmailVerification, verifyEmailCode, checkEmailConfirmationStatus, emailVerificationRequired, isAuthEmailConfirmed, syncEmailVerifiedFromAuth, ensureEmailConfirmedOrRedirect, touchPresence,
     refreshProfileFromServer, subscribeOwnProfile, enforceNotSuspended, authRedirectBase
   };
 })();

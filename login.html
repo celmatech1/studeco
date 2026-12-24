@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="theme-color" content="#1a56db" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="author" content="Celma Tech">
+  <meta name="keywords" content="Stude-Co login, student login Malawi, campus login, university students Malawi, Celma Tech">
   <title>Log in – Stude-Co</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -74,6 +76,7 @@
     </div>
   </div>
   <script src="js/config.js"></script>
+  <script src="js/download-banner.js"></script>
   <script>
     (function () {
       var p = new URLSearchParams(location.search);
@@ -99,7 +102,19 @@
         if (StudeCoAuth.isLoggedIn && StudeCoAuth.isLoggedIn()) {
           var u = StudeCoAuth.getCurrentUser();
           if (u && u.is_suspended) return;
-          if (StudeCoAuth.emailVerificationRequired && StudeCoAuth.emailVerificationRequired() && StudeCoAuth.needsEmailVerification && StudeCoAuth.needsEmailVerification(u)) {
+          // Prefer live Auth user (Google/OAuth is always treated as verified)
+          var authUser = null;
+          try {
+            var c = StudeCoAuth.getClient && StudeCoAuth.getClient();
+            if (c) {
+              var sess = await c.auth.getSession();
+              authUser = sess && sess.data && sess.data.session && sess.data.session.user;
+            }
+          } catch (e2) {}
+          var needsVerify = StudeCoAuth.needsEmailVerification
+            ? StudeCoAuth.needsEmailVerification(u, authUser)
+            : false;
+          if (needsVerify) {
             location.href = 'verify-email.html';
             return;
           }

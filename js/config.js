@@ -25,6 +25,28 @@ const StudeCoConfig = {
   SUPPORT_PHONE: '+265896144664',
   SUPPORT_WHATSAPP: '265896144664',
   SITE_URL: typeof window !== 'undefined' ? window.location.origin : '',
+
+  /**
+   * ============================================================
+   * ANDROID / APP DOWNLOAD – SINGLE SOURCE OF TRUTH
+   * ============================================================
+   * Edit these values to update the download button site-wide
+   * (top banner, download page, footers). No other file needed.
+   * Admin: change APK_URL / VERSION here when you publish a new
+   * GitHub Release. Set ENABLED to false to hide the top banner.
+   * ============================================================
+   */
+  DOWNLOAD: {
+    ENABLED: true,
+    VERSION: '1.0.5',
+    APK_URL: 'https://github.com/celmatech1/studeco-application-/releases/download/v1.0.5/App-release.Apk',
+    RELEASES_PAGE: 'https://github.com/celmatech1/studeco-application-/releases/latest',
+    LABEL: 'Download for Android',
+    SUBTITLE: 'Official APK · Free · Malawi',
+    PUBLISHER: 'Celma Tech',
+    COUNTRY: 'Malawi'
+  },
+
   // University email must contain these tokens (case-insensitive)
   INSTITUTION_EMAIL_TOKENS: {
     kuhes: ['kuhes'],

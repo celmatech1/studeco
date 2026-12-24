@@ -1,20 +1,176 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Page not found – Stude-Co</title>
-  <link rel="stylesheet" href="css/styles.css" />
-  <link rel="icon" href="assets/logo-sm.png" type="image/png" />
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#1a56db">
+  <meta name="robots" content="noindex, follow">
+  <meta name="description" content="Page not found on Stude-Co – the student digital campus by Celma Tech in Malawi.">
+  <title>Page not found (404) | Stude-Co</title>
+  <link rel="stylesheet" href="css/styles.css">
+  <link rel="icon" href="assets/logo-sm.png" type="image/png">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    .nf-page {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      background:
+        radial-gradient(ellipse 80% 50% at 50% -20%, rgba(26, 86, 219, 0.12), transparent),
+        radial-gradient(ellipse 60% 40% at 100% 100%, rgba(14, 159, 110, 0.08), transparent),
+        var(--bg, #f3f4f6);
+    }
+    .nf-nav {
+      padding: 1rem 1.25rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      max-width: 960px;
+      margin: 0 auto;
+      width: 100%;
+    }
+    .nf-nav .logo { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; color: var(--text); font-weight: 700; }
+    .nf-nav .logo img { height: 32px; width: auto; }
+    .nf-main {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2rem 1.25rem 3rem;
+    }
+    .nf-card {
+      max-width: 560px;
+      width: 100%;
+      background: var(--card, #fff);
+      border: 1px solid var(--border, #e5e7eb);
+      border-radius: 20px;
+      box-shadow: 0 12px 40px rgba(15, 23, 42, 0.08);
+      padding: 2.25rem 2rem 2rem;
+      text-align: center;
+    }
+    .nf-code {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: clamp(3.5rem, 12vw, 5rem);
+      font-weight: 800;
+      letter-spacing: -0.06em;
+      line-height: 1;
+      background: linear-gradient(135deg, #1a56db, #0e9f6e);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      margin-bottom: 0.75rem;
+    }
+    .nf-card h1 {
+      font-size: clamp(1.35rem, 4vw, 1.75rem);
+      letter-spacing: -0.03em;
+      margin: 0 0 0.65rem;
+    }
+    .nf-card .lead {
+      color: var(--text-muted, #6b7280);
+      font-size: 1rem;
+      line-height: 1.55;
+      margin: 0 0 1.5rem;
+    }
+    .nf-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem;
+      justify-content: center;
+      margin-bottom: 1.75rem;
+    }
+    .nf-actions .btn { min-width: 140px; justify-content: center; }
+    .nf-links {
+      text-align: left;
+      border-top: 1px solid var(--border, #e5e7eb);
+      padding-top: 1.25rem;
+    }
+    .nf-links h2 {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin: 0 0 0.75rem;
+    }
+    .nf-links ul {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: grid;
+      gap: 0.45rem;
+    }
+    .nf-links a {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.65rem 0.85rem;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 600;
+      font-size: 0.92rem;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .nf-links a:hover {
+      background: var(--primary-light, #e1effe);
+      border-color: #bfdbfe;
+    }
+    .nf-links a span { color: var(--text-muted); font-weight: 500; font-size: 0.82rem; }
+    .nf-foot {
+      text-align: center;
+      padding: 1rem;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+    .nf-foot a { color: var(--primary); font-weight: 600; text-decoration: none; }
+  </style>
 </head>
 <body>
-  <div class="auth-page">
-    <div class="auth-card" style="text-align:center">
-      <h1>404</h1>
-      <p class="subtitle">This page is not part of the campus map.</p>
-      <a class="btn btn-primary" href="/">Home</a>
-      <a class="btn btn-outline" href="dashboard" style="margin-left:0.5rem">Dashboard</a>
-    </div>
+  <div class="nf-page">
+    <nav class="nf-nav" aria-label="Primary">
+      <a href="/" class="logo">
+        <img src="assets/logo-sm.png" alt="" onerror="this.style.display='none'">
+        <span>Stude-Co</span>
+      </a>
+      <div style="display:flex;gap:0.5rem">
+        <a href="login" class="btn btn-outline btn-sm">Log in</a>
+        <a href="signup" class="btn btn-primary btn-sm">Sign up</a>
+      </div>
+    </nav>
+
+    <main class="nf-main">
+      <div class="nf-card">
+        <div class="nf-code" aria-hidden="true">404</div>
+        <h1>This page is not on the campus map</h1>
+        <p class="lead">
+          The link may be outdated, mistyped, or the page may have moved.
+          Stude-Co is still here — pick a destination below and get back to your student ecosystem.
+        </p>
+        <div class="nf-actions">
+          <a class="btn btn-primary" href="/">Go to homepage</a>
+          <a class="btn btn-outline" href="dashboard">Open dashboard</a>
+          <a class="btn btn-outline" href="download">Download app</a>
+        </div>
+        <div class="nf-links">
+          <h2>Popular places</h2>
+          <ul>
+            <li><a href="login">Log in <span>Access your account</span></a></li>
+            <li><a href="signup">Create account <span>Join free</span></a></li>
+            <li><a href="messages">Messages <span>Campus chats</span></a></li>
+            <li><a href="communities">Communities <span>Study groups</span></a></li>
+            <li><a href="about">About Stude-Co <span>Celma Tech · Malawi</span></a></li>
+            <li><a href="mailto:support.studeco@gmail.com">Contact support <span>support.studeco@gmail.com</span></a></li>
+          </ul>
+        </div>
+      </div>
+    </main>
+
+    <footer class="nf-foot">
+      <strong>Stude-Co</strong> · Built by Celma Tech in Malawi ·
+      <a href="download">Get the Android app</a>
+    </footer>
   </div>
 </body>
 </html>

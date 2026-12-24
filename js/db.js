@@ -316,7 +316,7 @@ const StudeCoDB = (function () {
   async function searchStudents(query, educationLevel) {
     const c = client();
     if (!c || !query) return [];
-    let q = c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen')
+    let q = c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online')
       .eq('is_public', true).ilike('full_name', `%${query}%`).limit(20);
     if (educationLevel) q = q.eq('education_level', educationLevel);
     const { data } = await q;
@@ -508,18 +508,69 @@ const StudeCoDB = (function () {
     return true;
   }
 
-  // ---------- FRIENDS ----------
+  // ---------- FRIENDS / CONNECTIONS ----------
+  // Primary table: student_connections (Android app + migrations 004/005)
+  // Fallback: friendships (older web schema) so both web and app stay in sync
+  const CONN_TABLES = ['student_connections', 'friendships'];
+
+  async function connFrom(preferred) {
+    const c = client();
+    if (!c) return null;
+    const tables = preferred ? [preferred, ...CONN_TABLES.filter(t => t !== preferred)] : CONN_TABLES;
+    return { c, tables };
+  }
+
+  async function insertConnection(row) {
+    const ctx = await connFrom();
+    if (!ctx) throw new Error('Not authenticated');
+    let lastErr = null;
+    for (const table of ctx.tables) {
+      const { data, error } = await ctx.c.from(table).insert(row).select().single();
+      if (!error) return { data, table };
+      lastErr = error;
+      if (error.code === '23505') throw new Error('Request already sent');
+      // 42P01 = undefined_table — try next
+      if (error.code !== '42P01' && !(error.message || '').includes('does not exist')) {
+        // permission or validation on this table — still try fallback once
+        if (table === ctx.tables[ctx.tables.length - 1]) break;
+      }
+    }
+    throw lastErr || new Error('Could not create connection');
+  }
+
+  async function selectConnection(filterFn) {
+    const ctx = await connFrom();
+    if (!ctx) return null;
+    for (const table of ctx.tables) {
+      try {
+        const res = await filterFn(ctx.c.from(table), table);
+        if (res && res.data) return { ...res, table };
+        if (res && res.error && res.error.code === '42P01') continue;
+        if (res && !res.error) return { data: res.data, table };
+      } catch (e) {
+        continue;
+      }
+    }
+    return { data: null, table: null };
+  }
+
   async function sendFriendRequest(addresseeId) {
     const c = client(); const u = user();
     if (!c || !u) throw new Error('Not authenticated');
     if (addresseeId === u.id) throw new Error('Cannot friend yourself');
-    const { data, error } = await c.from('friendships').insert({
-      requester_id: u.id, addressee_id: addresseeId, status: 'pending'
-    }).select().single();
-    if (error) {
-      if (error.code === '23505') throw new Error('Request already sent');
-      throw error;
+    // Match Android behaviour: if reverse pending exists, accept it
+    const existing = await getFriendshipStatus(addresseeId);
+    if (existing) {
+      if (existing.status === 'accepted') return existing;
+      if (existing.status === 'pending' && existing.requester_id === u.id) return existing;
+      if (existing.status === 'pending' && existing.addressee_id === u.id) {
+        await respondFriendRequest(existing.id, true);
+        return { ...existing, status: 'accepted' };
+      }
     }
+    const { data } = await insertConnection({
+      requester_id: u.id, addressee_id: addresseeId, status: 'pending'
+    });
     await createNotification({
       userId: addresseeId, actorId: u.id, type: 'friend_request',
       title: 'Friend request', body: `${u.fullName} sent you a friend request`,
@@ -531,14 +582,23 @@ const StudeCoDB = (function () {
   async function respondFriendRequest(friendshipId, accept) {
     const c = client(); const u = user();
     if (!c || !u) throw new Error('Not authenticated');
-    const { data: fr } = await c.from('friendships').select('*').eq('id', friendshipId).single();
+    let fr = null;
+    let tableUsed = null;
+    for (const table of CONN_TABLES) {
+      const { data, error } = await c.from(table).select('*').eq('id', friendshipId).maybeSingle();
+      if (!error && data) { fr = data; tableUsed = table; break; }
+    }
     if (!fr || fr.addressee_id !== u.id) throw new Error('Not allowed');
-    await c.from('friendships').update({ status: accept ? 'accepted' : 'rejected' }).eq('id', friendshipId);
     if (accept) {
+      await c.from(tableUsed).update({ status: 'accepted' }).eq('id', friendshipId);
       await createNotification({
         userId: fr.requester_id, actorId: u.id, type: 'friend_accepted',
         title: 'Friend request accepted', body: `${u.fullName} accepted your friend request`
       });
+    } else {
+      // Android deletes declined requests; web mirrors that when possible
+      const { error } = await c.from(tableUsed).delete().eq('id', friendshipId);
+      if (error) await c.from(tableUsed).update({ status: 'rejected' }).eq('id', friendshipId);
     }
     return true;
   }
@@ -546,45 +606,62 @@ const StudeCoDB = (function () {
   async function getFriendRequests() {
     const c = client(); const u = user();
     if (!c || !u) return [];
-    const { data } = await c.from('friendships')
-      .select(`*, requester:profiles!requester_id (id, full_name, avatar_url, programme)`)
-      .eq('addressee_id', u.id).eq('status', 'pending');
-    return data || [];
+    for (const table of CONN_TABLES) {
+      const { data, error } = await c.from(table)
+        .select(`*, requester:profiles!requester_id (id, full_name, avatar_url, programme)`)
+        .eq('addressee_id', u.id).eq('status', 'pending');
+      if (!error) return data || [];
+    }
+    return [];
   }
 
   async function getFriends() {
     const c = client(); const u = user();
     if (!c || !u) return [];
-    const { data } = await c.from('friendships')
-      .select(`*, requester:profiles!requester_id (*), addressee:profiles!addressee_id (*)`)
-      .eq('status', 'accepted')
-      .or(`requester_id.eq.${u.id},addressee_id.eq.${u.id}`);
-    return (data || []).map(f => {
-      const other = f.requester_id === u.id ? f.addressee : f.requester;
-      return other;
-    });
+    for (const table of CONN_TABLES) {
+      const { data, error } = await c.from(table)
+        .select(`*, requester:profiles!requester_id (*), addressee:profiles!addressee_id (*)`)
+        .eq('status', 'accepted')
+        .or(`requester_id.eq.${u.id},addressee_id.eq.${u.id}`);
+      if (!error) {
+        return (data || []).map(f => {
+          const other = f.requester_id === u.id ? f.addressee : f.requester;
+          return other;
+        });
+      }
+    }
+    return [];
   }
 
   async function getFriendshipStatus(otherId) {
     const c = client(); const u = user();
     if (!c || !u) return null;
-    const { data } = await c.from('friendships')
-      .select('*')
-      .or(`and(requester_id.eq.${u.id},addressee_id.eq.${otherId}),and(requester_id.eq.${otherId},addressee_id.eq.${u.id})`)
-      .maybeSingle();
-    return data;
+    for (const table of CONN_TABLES) {
+      const { data, error } = await c.from(table)
+        .select('*')
+        .or(`and(requester_id.eq.${u.id},addressee_id.eq.${otherId}),and(requester_id.eq.${otherId},addressee_id.eq.${u.id})`)
+        .maybeSingle();
+      if (!error && data) return data;
+      if (!error && !data) {
+        // table exists but no row — still check other table for legacy rows
+        continue;
+      }
+    }
+    return null;
   }
 
   async function blockUser(otherId) {
     const c = client(); const u = user();
     if (!c || !u) throw new Error('Not authenticated');
     if (!otherId || otherId === u.id) throw new Error('Invalid user');
-    // upsert blocked friendship
     const existing = await getFriendshipStatus(otherId);
     if (existing) {
-      await c.from('friendships').update({ status: 'blocked' }).eq('id', existing.id);
+      for (const table of CONN_TABLES) {
+        const { error } = await c.from(table).update({ status: 'blocked' }).eq('id', existing.id);
+        if (!error) return true;
+      }
     } else {
-      await c.from('friendships').insert({ requester_id: u.id, addressee_id: otherId, status: 'blocked' });
+      await insertConnection({ requester_id: u.id, addressee_id: otherId, status: 'blocked' });
     }
     return true;
   }
@@ -607,8 +684,10 @@ const StudeCoDB = (function () {
     if (!c || !u) throw new Error('Not authenticated');
     const existing = await getFriendshipStatus(otherId);
     if (!existing || existing.status !== 'blocked') return true;
-    // Only the blocker (or either party) can clear — delete the blocked row
-    await c.from('friendships').delete().eq('id', existing.id);
+    for (const table of CONN_TABLES) {
+      const { error } = await c.from(table).delete().eq('id', existing.id);
+      if (!error) return true;
+    }
     return true;
   }
 
@@ -616,19 +695,28 @@ const StudeCoDB = (function () {
   async function createNotification({ userId, actorId, type, title, body, link, meta }) {
     const c = client();
     const u = user();
-    if (!c || !u) return null;
-    // actor_id must be the authenticated user (RLS). Never allow forging notifications as another actor.
-    const { data, error } = await c.from('notifications').insert({
+    if (!c || !u || !userId) return null;
+    // actor_id must be the authenticated user (RLS: auth.uid() = actor_id).
+    const payload = {
       user_id: userId,
-      actor_id: actorId || u.id,
-      type,
-      title,
-      body,
-      link,
-      meta: meta || {}
-    }).select().single();
+      actor_id: u.id,
+      type: type || 'general',
+      title: title || 'Stude-Co',
+      body: body || '',
+      link: link || null,
+      meta: meta || {},
+      is_read: false
+    };
+    let data = null;
+    let error = null;
+    ({ data, error } = await c.from('notifications').insert(payload).select().single());
+    // Retry without meta if column/type mismatch
+    if (error && /meta|column/i.test(error.message || '')) {
+      const { meta: _m, ...rest } = payload;
+      ({ data, error } = await c.from('notifications').insert(rest).select().single());
+    }
     if (error) {
-      console.warn('createNotification failed', error.message);
+      console.warn('createNotification failed', error.message || error);
       return null;
     }
     // Best-effort Web Push to recipient (works when their browser is closed)
@@ -673,9 +761,20 @@ const StudeCoDB = (function () {
   async function getNotifications(limit = 30) {
     const c = client(); const u = user();
     if (!c || !u) return [];
-    const { data } = await c.from('notifications')
-      .select(`*, actor:profiles!actor_id (full_name, avatar_url)`)
+    // Prefer embed actor profile; fall back to plain rows if relationship is missing
+    let { data, error } = await c.from('notifications')
+      .select(`*, actor:profiles!actor_id (id, full_name, avatar_url)`)
       .eq('user_id', u.id).order('created_at', { ascending: false }).limit(limit);
+    if (error) {
+      console.warn('getNotifications embed failed', error.message);
+      ({ data, error } = await c.from('notifications')
+        .select('*')
+        .eq('user_id', u.id).order('created_at', { ascending: false }).limit(limit));
+      if (error) {
+        console.warn('getNotifications failed', error.message);
+        return [];
+      }
+    }
     return data || [];
   }
 
