@@ -39,4 +39,8 @@ jobs:
       # Example: npm ci && npm run build
 
       - name: Deploy to Firebase Hosting
-        run: firebase deploy --only hosting --project 150306182671
+        env:
+          GOOGLE_CLOUD_PROJECT: 150306182671
+        run: |
+          ACCESS_TOKEN="$(gcloud auth print-access-token)"
+          firebase deploy --only hosting --project 150306182671 --token "$ACCESS_TOKEN"
