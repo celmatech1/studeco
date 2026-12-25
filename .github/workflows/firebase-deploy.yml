@@ -39,4 +39,4 @@ jobs:
       # Example: npm ci && npm run build
 
       - name: Deploy to Firebase Hosting
-        run: firebase deploy --only hosting --project YOUR_FIREBASE_PROJECT_ID
+        run: firebase deploy --only hosting --project 150306182671
