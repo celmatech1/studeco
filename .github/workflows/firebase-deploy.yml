@@ -1,0 +1,61 @@
+Name: Deploy to Firebase Hosting
+
+On:
+
+Push:
+
+Branches:
+
+- Main
+
+Workflow_dispatch:
+
+Permissions:
+
+Contents: read
+
+Id-token: write
+
+Jobs:
+
+Deploy:
+
+Name: Deploy Website
+
+Runs-on: ubuntu-latest
+
+Steps:
+
+- Name: Checkout repository
+
+Uses: actions/checkout@v4
+
+- Name: Authenticate with Google Cloud
+
+Uses: google-github-actions/auth@v2
+
+With:
+
+Workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+
+Service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+- Name: Setup Node.Js
+
+Uses: actions/setup-node@v4
+
+With:
+
+Node-version: 22
+
+- Name: Install Firebase CLI
+
+Run: npm install -g firebase-tools
+
+# Add your build step here if necessary.
+
+# Example: npm ci && npm run build
+
+- Name: Deploy to Firebase Hosting
+
+Run: firebase deploy --only hosting --project YOUR_FIREBASE_PROJECT_ID
