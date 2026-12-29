@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <base href="/" />
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1a56db" />
+  <meta name="description" content="View a shared post on Stude-Co" />
+  <title>Post – Stude-Co</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <script>
+    /* Apply theme before paint – prevents flash on navigation */
+    (function () {
+      try {
+        var t = localStorage.getItem("studeco_theme") || "light";
+        document.documentElement.setAttribute("data-theme", t === "dark" ? "dark" : "light");
+      } catch (e) {}
+    })();
+  </script>
+
+  <link rel="icon" href="assets/logo-sm.png" type="image/png" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+  <script>window.STUDECO_PAGE = "post";</script>
+</head>
+<body>
+  <a class="skip-link" href="#contentArea">Skip to content</a>
+  <div class="dashboard">
+    <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+      <div class="sidebar-header">
+        <a href="dashboard" class="logo">
+          <img src="assets/logo-sm.png" alt="" width="32" height="32" onerror="this.style.display='none'" />
+          <span>Stude-Co</span>
+        </a>
+      </div>
+      <nav class="sidebar-nav">
+        <a class="nav-item active" data-section="home" href="dashboard"><i data-lucide="home" class="icon-svg"></i> Home</a>
+        <a class="nav-item" data-section="communities" href="communities"><i data-lucide="users" class="icon-svg"></i> Communities</a>
+        <a class="nav-item" data-section="messages" href="messages"><i data-lucide="message-circle" class="icon-svg"></i> Messages</a>
+        <a class="nav-item" data-section="study" href="study"><i data-lucide="book-open" class="icon-svg"></i> Study Hub</a>
+        <a class="nav-item" data-section="marketplace" href="marketplace"><i data-lucide="shopping-bag" class="icon-svg"></i> Marketplace</a>
+        <a class="nav-item" data-section="opportunities" href="opportunities"><i data-lucide="briefcase" class="icon-svg"></i> Opportunities</a>
+        <a class="nav-item" data-section="planner" href="planner"><i data-lucide="calendar" class="icon-svg"></i> Planner</a>
+        <a class="nav-item" data-section="ai" href="ai"><i data-lucide="sparkles" class="icon-svg"></i> AI Tutor</a>
+        <a class="nav-item" data-section="profile" href="profile"><i data-lucide="user" class="icon-svg"></i> Profile</a>
+      </nav>
+      <div class="sidebar-footer">
+        <button type="button" class="btn btn-outline btn-sm" id="logoutBtn" style="width:100%">Log out</button>
+      </div>
+    </aside>
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+    <main class="main">
+      <header class="topbar">
+        <button type="button" class="btn btn-outline btn-sm menu-btn" id="menuBtn" aria-label="Open menu"><i data-lucide="menu" class="icon-svg"></i></button>
+        <h1 class="page-title" id="pageTitle">Home</h1>
+        <div class="topbar-actions">
+          <button class="btn btn-outline btn-sm" id="msgBadgeBtn" title="Messages" type="button" aria-label="Messages" onclick="location.href='messages'">
+            <i data-lucide="message-circle" class="icon-svg"></i>
+            <span id="msgCount" class="notif-badge" style="display:none">0</span>
+          </button>
+          <button class="btn btn-outline btn-sm" id="notifBtn" title="Notifications" type="button" aria-label="Notifications">
+            <i data-lucide="bell" class="icon-svg"></i>
+            <span id="notifCount" class="notif-badge" style="display:none">0</span>
+          </button>
+          <div class="user-chip" id="userChip"></div>
+        </div>
+      </header>
+      <div class="content content-area" id="contentArea" tabindex="-1">
+        <div class="page-skeleton" aria-hidden="true">
+          <div class="sk-title"></div>
+          <div class="sk-card"></div>
+          <div class="sk-row" style="width:90%"></div>
+          <div class="sk-row" style="width:70%"></div>
+          <div class="sk-card"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+  <nav class="bottom-nav" aria-label="Mobile">
+    <a data-section="home" href="dashboard" class="active"><i data-lucide="home" class="icon-svg"></i><span>Home</span></a>
+    <a data-section="communities" href="communities" class=""><i data-lucide="users" class="icon-svg"></i><span>Communities</span></a>
+    <a data-section="messages" href="messages" class=""><i data-lucide="message-circle" class="icon-svg"></i><span>Chat</span></a>
+    <a data-section="study" href="study" class=""><i data-lucide="book-open" class="icon-svg"></i><span>Study</span></a>
+    <a data-section="profile" href="profile" class=""><i data-lucide="user" class="icon-svg"></i><span>Me</span></a>
+  </nav>
+  <div id="notifPanel" class="notif-panel" hidden></div>
+  <script src="js/config.js"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/db.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/download-banner.js"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () {});
+      });
+    }
+  </script>
+</body>
+</html>

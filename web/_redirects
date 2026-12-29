@@ -1,0 +1,20 @@
+# Netlify-style SPA rewrites (GitHub Pages uses 404.html instead)
+/post          /post.html   200
+/post/*        /post.html   200
+/p             /post.html   200
+/p/*           /post.html   200
+/group         /communities.html  200
+/group/*       /communities.html  200
+/user/*        /profile.html  200
+/communities   /communities.html  200
+/messages      /messages.html  200
+/study         /study.html  200
+/ai            /ai.html  200
+/planner       /planner.html  200
+/marketplace   /marketplace.html  200
+/opportunities /opportunities.html  200
+/profile       /profile.html  200
+/dashboard     /dashboard.html  200
+/download      /download.html  200
+/login         /login.html  200
+/signup        /signup.html  200

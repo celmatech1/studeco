@@ -1,0 +1,49 @@
+{
+  "name": "Stude-Co – Student Campus Network",
+  "short_name": "Stude-Co",
+  "description": "Digital campus for secondary and university students in Malawi on separate tracks. Study groups, resource library, marketplace, planner and AI tutor. Synced with the Android app.",
+  "start_url": "/dashboard.html",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#1a56db",
+  "lang": "en-MW",
+  "dir": "ltr",
+  "categories": ["education", "social", "productivity"],
+  "iarc_rating_id": "",
+  "prefer_related_applications": false,
+  "related_applications": [
+    {
+      "platform": "play",
+      "url": "https://studeco.space/download",
+      "id": "com.celmatech.studeco"
+    }
+  ],
+  "icons": [
+    {
+      "src": "assets/logo-sm.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "assets/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Home feed",
+      "url": "/dashboard.html",
+      "description": "Open your campus feed"
+    },
+    {
+      "name": "Download Android app",
+      "url": "/download.html",
+      "description": "Get the official Stude-Co APK"
+    }
+  ]
+}

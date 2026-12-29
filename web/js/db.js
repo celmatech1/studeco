@@ -1,0 +1,1730 @@
+/**
+ * Stude-Co Data Layer
+ */
+const StudeCoDB = (function () {
+  const cfg = () => window.StudeCoConfig || {};
+  const client = () => StudeCoAuth.getClient();
+  const user = () => StudeCoAuth.getCurrentUser();
+
+  function requireActive() {
+    const u = user();
+    if (!u) throw new Error('Not authenticated');
+    if (u.is_suspended) throw new Error('Account suspended');
+    return u;
+  }
+
+  // ---------- STORAGE (Cloudflare R2 via backend presign, Supabase fallback) ----------
+  function storageConfig() {
+    const c = cfg();
+    return c.STORAGE || {};
+  }
+
+  function useR2() {
+    const s = storageConfig();
+    const provider = (s.PROVIDER || 'auto').toLowerCase();
+    if (provider === 'supabase') return false;
+    if (provider === 'r2') return true;
+    // auto: prefer R2 when API_BASE is configured (control plane returns publicUrl)
+    const api = (cfg().API_BASE_URL || '').replace(/\/$/, '');
+    if (api && !api.includes('YOUR_')) return true;
+    return !!(s.PUBLIC_BASE_URL && !String(s.PUBLIC_BASE_URL).includes('YOUR_'));
+  }
+
+  async function getAccessToken() {
+    const c = client();
+    if (!c) return null;
+    try {
+      const { data } = await c.auth.getSession();
+      return data?.session?.access_token || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Upload a File/Blob to Cloudflare R2 (preferred) or Supabase Storage.
+   * @returns {Promise<string>} public URL
+   */
+  async function uploadFileToCloud(file, { folder, path, groupId, contentType } = {}) {
+    const u = requireActive();
+    const type = contentType || file.type || 'application/octet-stream';
+
+    if (useR2()) {
+      const c = cfg();
+      const s = storageConfig();
+      const base = (c.API_BASE_URL || '').replace(/\/$/, '');
+      if (!base || base.includes('YOUR_')) {
+        throw new Error('API_BASE_URL is required for Cloudflare R2 uploads. Set it in js/config.js');
+      }
+      const endpoint = (s.PRESIGN_ENDPOINT || (base + '/storage/presign'));
+      const token = await getAccessToken();
+      if (!token) throw new Error('Not authenticated');
+
+      // Match Android StoragePresignRequest + live control plane /api/storage/presign
+      const body = {
+        folder: folder || 'uploads',
+        filename: (file && file.name) || path || 'file.bin',
+        contentType: type,
+        contentLength: (file && typeof file.size === 'number') ? file.size : undefined,
+        groupId: groupId || undefined
+      };
+      if (path) body.key = path;
+
+      const presignRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + token
+        },
+        body: JSON.stringify(body)
+      });
+      const presign = await presignRes.json().catch(() => ({}));
+      if (!presignRes.ok) {
+        const code = presign.code ? (' [' + presign.code + ']') : '';
+        throw new Error((presign.error || ('Presign failed (' + presignRes.status + ')')) + code);
+      }
+      const uploadUrl = presign.uploadUrl || presign.upload_url;
+      const publicUrl = presign.publicUrl || presign.public_url;
+      const signedType = presign.contentType || type;
+      if (!uploadUrl || !publicUrl) {
+        throw new Error('Invalid presign response from server');
+      }
+
+      const putRes = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': signedType },
+        body: file
+      });
+      if (!putRes.ok) {
+        throw new Error('Upload to Cloudflare R2 failed (' + putRes.status + ')');
+      }
+      return publicUrl;
+    }
+
+    // Fallback: Supabase Storage bucket "avatars"
+    const c = client();
+    if (!c) throw new Error('Not authenticated');
+    const objectPath = path || `${u.id}/${folder || 'uploads'}/${Date.now()}.bin`;
+    const { error: upErr } = await c.storage.from('avatars').upload(objectPath, file, {
+      upsert: true,
+      contentType: type
+    });
+    if (upErr) throw upErr;
+    const { data: urlData } = c.storage.from('avatars').getPublicUrl(objectPath);
+    return urlData.publicUrl;
+  }
+
+
+
+  function eduFilter(q, level) {
+    if (level) q = q.eq('education_level', level);
+    return q;
+  }
+
+  // ---------- POSTS ----------
+  async function getPosts({ visibility = 'public', limit = 20, offset = 0, groupId = null, search = null } = {}) {
+    const c = client();
+    const u = user();
+    if (!c) return [];
+    // Select core columns compatible with current + v6 schema. Extra columns ignored if missing via fallback.
+    let q = c.from('posts').select(`
+      id, content, post_type, visibility, likes_count, comments_count, created_at,
+      institution, education_level, programme, group_id,
+      author:profiles!author_id (id, full_name, avatar_url, institution, programme, education_level, is_public, is_verified, email_verified, institution_verified)
+    `).order('created_at', { ascending: false }).range(offset, offset + limit - 1);
+
+    if (groupId) {
+      // Group feed: only posts bound to this group
+      q = q.eq('group_id', groupId);
+    } else {
+      // Campus feeds must NEVER include group-only posts
+      q = q.is('group_id', null);
+      if (visibility === 'public') {
+        q = q.eq('visibility', 'public');
+        if (viewerEducationLevel()) q = q.eq('education_level', viewerEducationLevel());
+      } else if (visibility === 'institution' && u?.institution) {
+        q = q.eq('visibility', 'institution').eq('institution', u.institution);
+        if (viewerEducationLevel()) q = q.eq('education_level', viewerEducationLevel());
+      } else if (visibility === 'programme' && u?.programme) {
+        q = q.eq('programme', u.programme);
+        if (viewerEducationLevel()) q = q.eq('education_level', viewerEducationLevel());
+      }
+    }
+    if (search) q = q.ilike('content', `%${search}%`);
+
+    let { data, error } = await q;
+    if (error) {
+      console.error(error);
+      return [];
+    }
+    // Optional v6 fields: attempt lightweight enrichment (ignore failures)
+    try {
+      const ids = (data || []).map(p => p.id);
+      if (ids.length) {
+        const extra = await c.from('posts').select('id, image_url, link_url, edited_at, is_deleted').in('id', ids);
+        if (!extra.error && extra.data) {
+          const map = {};
+          extra.data.forEach(r => { map[r.id] = r; });
+          data = data.map(p => Object.assign({}, p, map[p.id] || {}));
+        }
+      }
+    } catch (e) {}
+    return (data || []).filter(function (p) { return p && p.is_deleted !== true; });
+  }
+
+  async function createPost({ content, postType = 'discussion', visibility = 'institution', groupId = null, imageUrl = null, linkUrl = null }) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('allow_create_post', true))) {
+      throw new Error('Creating posts is temporarily disabled by the platform admin');
+    }
+    const body = (content || '').trim();
+    if (!body && !imageUrl) throw new Error('Post cannot be empty');
+    if (body.length > 5000) throw new Error('Post is too long (max 5000 characters)');
+    // Group posts are bound to the group only (excluded from campus feeds via group_id)
+    let vis = ['public', 'institution', 'programme', 'group'].includes(visibility) ? visibility : 'institution';
+    if (groupId) vis = 'group';
+    const row = {
+      author_id: u.id,
+      content: body || (imageUrl ? ' ' : ''),
+      post_type: postType || 'discussion',
+      visibility: vis === 'group' ? 'institution' : vis, // DB constraint may only allow campus vis values
+      institution: u.institution,
+      education_level: u.educationLevel,
+      programme: u.programme || null,
+      group_id: groupId || null,
+      image_url: imageUrl || null,
+      link_url: linkUrl || null
+    };
+    let { data, error } = await c.from('posts').insert(row).select().single();
+    if (error && groupId && /visibility|check/i.test(error.message || '')) {
+      row.visibility = 'institution';
+      ({ data, error } = await c.from('posts').insert(row).select().single());
+    }
+    if (error) throw error;
+    return data;
+  }
+
+  async function toggleLike(postId, reaction = 'like') {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const allowed = ['like', 'celebrate', 'insightful', 'support'];
+    const rx = allowed.includes(reaction) ? reaction : 'like';
+    const { data: existing } = await c.from('post_likes').select('*').eq('post_id', postId).eq('user_id', u.id).maybeSingle();
+    if (existing) {
+      if (existing.reaction === rx || !existing.reaction) {
+        await c.from('post_likes').delete().eq('post_id', postId).eq('user_id', u.id);
+        return { liked: false, reaction: null };
+      }
+      // Switch reaction
+      const { error } = await c.from('post_likes').update({ reaction: rx }).eq('post_id', postId).eq('user_id', u.id);
+      if (error) {
+        // Older schema without reaction column – treat as toggle off/on
+        await c.from('post_likes').delete().eq('post_id', postId).eq('user_id', u.id);
+        await c.from('post_likes').insert({ post_id: postId, user_id: u.id });
+        return { liked: true, reaction: 'like' };
+      }
+      return { liked: true, reaction: rx };
+    }
+    const insertRow = { post_id: postId, user_id: u.id, reaction: rx };
+    let { error } = await c.from('post_likes').insert(insertRow);
+    if (error && /reaction|column/i.test(error.message)) {
+      ({ error } = await c.from('post_likes').insert({ post_id: postId, user_id: u.id }));
+    }
+    if (error) throw error;
+    // Notify author (best-effort)
+    try {
+      const { data: post } = await c.from('posts').select('author_id').eq('id', postId).single();
+      if (post?.author_id && post.author_id !== u.id) {
+        await createNotification({
+          userId: post.author_id,
+          actorId: u.id,
+          type: 'like',
+          title: 'New reaction on your post',
+          body: (u.fullName || 'Someone') + ' reacted to your post',
+          link: '?post=' + postId
+        });
+      }
+    } catch (e) {}
+    return { liked: true, reaction: rx };
+  }
+
+  async function hasLiked(postId) {
+    const c = client(); const u = user();
+    if (!c || !u) return { liked: false, reaction: null };
+    // Prefer reaction column (app + Phase 1 schema); fall back if column missing
+    let { data, error } = await c.from('post_likes').select('post_id, reaction').eq('post_id', postId).eq('user_id', u.id).maybeSingle();
+    if (error && /reaction|column/i.test(error.message || '')) {
+      ({ data, error } = await c.from('post_likes').select('post_id').eq('post_id', postId).eq('user_id', u.id).maybeSingle());
+    }
+    if (error || !data) return { liked: false, reaction: null };
+    return { liked: true, reaction: data.reaction || 'like' };
+  }
+
+  async function getMyReactionMap(postIds) {
+    const c = client(); const u = user();
+    if (!c || !u || !postIds?.length) return {};
+    let { data, error } = await c.from('post_likes').select('post_id, reaction').eq('user_id', u.id).in('post_id', postIds);
+    if (error && /reaction|column/i.test(error.message || '')) {
+      ({ data, error } = await c.from('post_likes').select('post_id').eq('user_id', u.id).in('post_id', postIds));
+    }
+    const map = {};
+    (data || []).forEach(r => { map[r.post_id] = r.reaction || 'like'; });
+    return map;
+  }
+
+  async function toggleBookmark(postId) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const { data: existing } = await c.from('post_bookmarks').select('post_id').eq('post_id', postId).eq('user_id', u.id).maybeSingle();
+    if (existing) {
+      await c.from('post_bookmarks').delete().eq('post_id', postId).eq('user_id', u.id);
+      return false;
+    }
+    const { error } = await c.from('post_bookmarks').insert({ post_id: postId, user_id: u.id });
+    if (error) throw error;
+    return true;
+  }
+
+  async function getMyBookmarks(limit = 40) {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    const { data } = await c.from('post_bookmarks')
+      .select(`post_id, created_at, post:posts (id, content, image_url, likes_count, comments_count, created_at, author:profiles!author_id (id, full_name, avatar_url))`)
+      .eq('user_id', u.id).order('created_at', { ascending: false }).limit(limit);
+    return data || [];
+  }
+
+  async function isBookmarked(postId) {
+    const c = client(); const u = user();
+    if (!c || !u) return false;
+    const { data } = await c.from('post_bookmarks').select('post_id').eq('post_id', postId).eq('user_id', u.id).maybeSingle();
+    return !!data;
+  }
+
+  async function getBookmarkMap(postIds) {
+    const c = client(); const u = user();
+    if (!c || !u || !postIds?.length) return {};
+    const { data } = await c.from('post_bookmarks').select('post_id').eq('user_id', u.id).in('post_id', postIds);
+    const map = {};
+    (data || []).forEach(r => { map[r.post_id] = true; });
+    return map;
+  }
+
+  async function sharePost(postId) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    try {
+      await c.from('post_shares').insert({ post_id: postId, user_id: u.id });
+    } catch (e) { /* table may not exist yet */ }
+    // Deep link opens the specific post on the home feed (group posts use communities deep link)
+    let groupId = null;
+    try {
+      const { data: p } = await c.from('posts').select('group_id').eq('id', postId).maybeSingle();
+      groupId = p && p.group_id;
+    } catch (e) {}
+    // Canonical deep links (match Android https://studeco.space/post/{id} and /group/{id})
+    const origin = (
+      (cfg().SITE_URL && !String(cfg().SITE_URL).includes('YOUR_'))
+        ? String(cfg().SITE_URL)
+        : (cfg().OFFICIAL_WEBSITE || (typeof window !== 'undefined' ? window.location.origin : 'https://studeco.space'))
+    ).replace(/\/$/, '');
+    const url = groupId
+      ? (origin + '/group/' + encodeURIComponent(groupId) + '?post=' + encodeURIComponent(postId))
+      : (origin + '/post/' + encodeURIComponent(postId));
+    return { url, postId, groupId };
+  }
+
+  async function updatePost(postId, content) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const body = (content || '').trim();
+    if (!body) throw new Error('Content required');
+    const { data, error } = await c.from('posts').update({
+      content: body,
+      edited_at: new Date().toISOString()
+    }).eq('id', postId).eq('author_id', u.id).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function softDeletePost(postId) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    // Try soft delete first; fall back to hard delete on older schema
+    const { error } = await c.from('posts').update({ is_deleted: true }).eq('id', postId).eq('author_id', u.id);
+    if (error) {
+      const { error: e2 } = await c.from('posts').delete().eq('id', postId).eq('author_id', u.id);
+      if (e2) throw e2;
+    }
+    return true;
+  }
+
+  /** Author, group admin, or platform admin can remove a post */
+  async function adminDeletePost(postId, groupId) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const { data: post } = await c.from('posts').select('id, author_id, group_id').eq('id', postId).maybeSingle();
+    if (!post) throw new Error('Post not found');
+    let allowed = post.author_id === u.id;
+    if (!allowed && (groupId || post.group_id)) {
+      const gid = groupId || post.group_id;
+      const { data: mem } = await c.from('group_members').select('role').eq('group_id', gid).eq('user_id', u.id).maybeSingle();
+      if (mem && (mem.role === 'admin' || mem.role === 'moderator')) allowed = true;
+    }
+    if (!allowed && u.role === 'platform_admin') allowed = true;
+    if (!allowed) throw new Error('Not allowed to remove this post');
+    const { error } = await c.from('posts').update({ is_deleted: true }).eq('id', postId);
+    if (error) {
+      const { error: e2 } = await c.from('posts').delete().eq('id', postId);
+      if (e2) throw e2;
+    }
+    return true;
+  }
+
+  async function markNotificationRead(id) {
+    const c = client(); const u = user();
+    if (!c || !u || !id) return;
+    await c.from('notifications').update({ is_read: true }).eq('id', id).eq('user_id', u.id);
+  }
+
+  async function uploadPostImage(file) {
+    await assertUploadAllowed('post');
+    requireActive();
+    if (!file || !file.type.startsWith('image/')) throw new Error('Only image files are allowed');
+    if (file.size > 10 * 1024 * 1024) throw new Error('Image must be under 10 MB');
+    // Align with Android StorageUploadHelper bucket: post-images
+    return uploadFileToCloud(file, { folder: 'post-images', contentType: file.type });
+  }
+
+  async function addComment(postId, content, parentId = null) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const row = { post_id: postId, author_id: u.id, content };
+    if (parentId) row.parent_id = parentId;
+    const { data, error } = await c.from('post_comments').insert(row)
+      .select(`*, author:profiles!author_id (id, full_name, avatar_url, is_verified, email_verified, institution_verified)`).single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function getComments(postId) {
+    const c = client();
+    if (!c) return [];
+    const { data } = await c.from('post_comments')
+      .select(`*, author:profiles!author_id (id, full_name, avatar_url, is_verified, email_verified, institution_verified)`)
+      .eq('post_id', postId).order('created_at', { ascending: true });
+    return data || [];
+  }
+
+  // ---------- SEARCH ----------
+  async function searchStudents(query, educationLevel) {
+    const c = client();
+    if (!c || !query) return [];
+    // ALWAYS scope to the viewer's education track (secondary vs university never mixed)
+    const level = normalizeEducationLevel(educationLevel) || viewerEducationLevel();
+    let q = c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, is_profile_private, last_seen, last_seen_at, is_online, is_verified, email_verified, institution_verified')
+      .eq('is_public', true).ilike('full_name', `%${query}%`).limit(40);
+    if (level) q = q.eq('education_level', level);
+    const { data, error } = await q;
+    let rows = data || [];
+    if (error && /is_profile_private|column/i.test(error.message || '')) {
+      const fallback = await c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online, is_verified, email_verified')
+        .eq('is_public', true).ilike('full_name', `%${query}%`).limit(40);
+      rows = fallback.data || [];
+      if (level) {
+        const fb2 = await c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online, is_verified, email_verified')
+          .eq('is_public', true).eq('education_level', level).ilike('full_name', `%${query}%`).limit(40);
+        rows = fb2.data || rows;
+      }
+    }
+    // Client-side hard filter so tracks never mix even if a row slips through
+    return (rows || []).filter(function (p) {
+      if (!p || p.is_public === false) return false;
+      if (!level) return true;
+      return normalizeEducationLevel(p.education_level) === level;
+    }).slice(0, 20);
+  }
+
+  async function searchPosts(query, educationLevel) {
+    const c = client();
+    if (!c || !query) return [];
+    const level = normalizeEducationLevel(educationLevel) || viewerEducationLevel();
+    let q = c.from('posts').select(`
+      id, content, post_type, visibility, likes_count, comments_count, created_at,
+      institution, education_level, programme, group_id,
+      author:profiles!author_id (id, full_name, avatar_url, institution, programme, is_verified, email_verified, institution_verified)
+    `).is('group_id', null).ilike('content', `%${query}%`).order('created_at', { ascending: false }).limit(25);
+    if (level) q = q.eq('education_level', level);
+    const { data, error } = await q;
+    if (error) { console.error(error); return []; }
+    return (data || []).filter(function (p) {
+      if (!p || p.is_deleted) return false;
+      if (!level) return true;
+      return normalizeEducationLevel(p.education_level) === level;
+    });
+  }
+
+  // ---------- GROUPS ----------
+  async function getGroups({ educationLevel } = {}) {
+    const c = client(); const u = user();
+    if (!c) return [];
+    let q = c.from('groups').select(`*, members:group_members(count)`).order('created_at', { ascending: false });
+    const level = educationLevel || u?.educationLevel;
+    if (level) q = q.eq('education_level', level);
+    const { data } = await q;
+    return data || [];
+  }
+
+  async function getGroup(id) {
+    const c = client();
+    if (!c) return null;
+    const { data } = await c.from('groups').select(`*, creator:profiles!created_by (full_name, avatar_url)`).eq('id', id).single();
+    return data;
+  }
+
+  async function getGroupMembers(groupId) {
+    const c = client();
+    if (!c) return [];
+    const { data } = await c.from('group_members')
+      .select(`role, joined_at, user:profiles!user_id (id, full_name, avatar_url, programme)`)
+      .eq('group_id', groupId);
+    return data || [];
+  }
+
+  async function createGroup({ name, description, groupType, requiresApproval, isInstitutionLevel, visibility, rules }) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('allow_create_community', true)) || !(await isFeatureEnabled('communities', true))) {
+      throw new Error('Creating communities is temporarily disabled by the platform admin');
+    }
+    const instLevel = !!isInstitutionLevel || visibility === 'institution';
+    const payload = {
+      name, description, group_type: groupType || 'study',
+      institution: u.institution, education_level: u.educationLevel,
+      requires_approval: !!requiresApproval || instLevel,
+      is_institution_level: instLevel,
+      created_by: u.id,
+      rules: (rules || '').slice(0, 2000)
+    };
+    if (visibility === 'public' || visibility === 'institution') {
+      payload.visibility = visibility;
+    }
+    const { data, error } = await c.from('groups').insert(payload).select().single();
+    if (error) throw error;
+    await c.from('group_members').insert({ group_id: data.id, user_id: u.id, role: 'admin' });
+    return data;
+  }
+
+  async function setMemberRole(groupId, userId, role) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const allowed = ['member', 'moderator', 'admin'];
+    if (!allowed.includes(role)) throw new Error('Invalid role');
+    const me = await isGroupMember(groupId);
+    if (!me || me.role !== 'admin') throw new Error('Only group admins can change roles');
+    if (userId === u.id && role !== 'admin') throw new Error('Cannot demote yourself; transfer ownership first');
+    const { error } = await c.from('group_members').update({ role }).eq('group_id', groupId).eq('user_id', userId);
+    if (error) throw error;
+    return true;
+  }
+
+  async function updateGroupInfo(groupId, fields) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const me = await isGroupMember(groupId);
+    if (!me || (me.role !== 'admin' && me.role !== 'moderator')) throw new Error('Not allowed');
+    const allowed = {};
+    ['name', 'description', 'rules', 'requires_approval', 'is_private', 'visibility', 'group_type'].forEach(function (k) {
+      if (fields[k] !== undefined) allowed[k] = fields[k];
+    });
+    if (me.role !== 'admin') {
+      // moderators can only edit description/rules
+      const modAllowed = {};
+      if (allowed.description !== undefined) modAllowed.description = allowed.description;
+      if (allowed.rules !== undefined) modAllowed.rules = allowed.rules;
+      Object.keys(allowed).forEach(function (k) { if (!modAllowed[k]) delete allowed[k]; });
+    }
+    const { error } = await c.from('groups').update(allowed).eq('id', groupId);
+    if (error) throw error;
+    return true;
+  }
+
+  async function joinGroup(groupId) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    const group = await getGroup(groupId);
+    if (!group) throw new Error('Group not found');
+    if (group.requires_approval || group.is_institution_level) {
+      const { error } = await c.from('group_join_requests').upsert({
+        group_id: groupId, user_id: u.id, status: 'pending'
+      }, { onConflict: 'group_id,user_id' });
+      if (error) throw error;
+      // notify admins
+      const members = await getGroupMembers(groupId);
+      const admins = members.filter(m => m.role === 'admin' || m.role === 'moderator');
+      for (const a of admins) {
+        if (a.user?.id) await createNotification({
+          userId: a.user.id, actorId: u.id, type: 'join_request',
+          title: 'Join request', body: `${u.fullName} requested to join ${group.name}`,
+          link: `#group:${groupId}`
+        });
+      }
+      return { pending: true };
+    }
+    await c.from('group_members').insert({ group_id: groupId, user_id: u.id });
+    return { pending: false };
+  }
+
+  async function approveJoinRequest(requestId, groupId, userId, approve = true) {
+    const c = client();
+    if (!c) throw new Error('Not authenticated');
+    await c.from('group_join_requests').update({ status: approve ? 'approved' : 'rejected' }).eq('id', requestId);
+    if (approve) {
+      await c.from('group_members').upsert({ group_id: groupId, user_id: userId, role: 'member' });
+      await createNotification({
+        userId, type: 'join_approved', title: 'Join request approved',
+        body: 'You have been accepted into the group', link: `#group:${groupId}`
+      });
+    }
+    return true;
+  }
+
+  async function getJoinRequests(groupId) {
+    const c = client();
+    if (!c) return [];
+    const { data } = await c.from('group_join_requests')
+      .select(`*, user:profiles!user_id (id, full_name, avatar_url, programme)`)
+      .eq('group_id', groupId).eq('status', 'pending');
+    return data || [];
+  }
+
+  async function leaveGroup(groupId) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    await c.from('group_members').delete().eq('group_id', groupId).eq('user_id', u.id);
+    return true;
+  }
+
+  async function myGroups() {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    const { data } = await c.from('group_members').select(`role, group:groups(*)`).eq('user_id', u.id);
+    return (data || []).map(r => ({ ...r.group, myRole: r.role }));
+  }
+
+  async function isGroupMember(groupId) {
+    const c = client(); const u = user();
+    if (!c || !u) return false;
+    const { data } = await c.from('group_members').select('role').eq('group_id', groupId).eq('user_id', u.id).maybeSingle();
+    return data;
+  }
+
+  async function removeMember(groupId, userId) {
+    const c = client();
+    if (!c) throw new Error('Not authenticated');
+    await c.from('group_members').delete().eq('group_id', groupId).eq('user_id', userId);
+    return true;
+  }
+
+  // ---------- FRIENDS / CONNECTIONS ----------
+  // Primary table: student_connections (Android app + migrations 004/005)
+  // Fallback: friendships (older web schema) so both web and app stay in sync
+  const CONN_TABLES = ['student_connections', 'friendships'];
+
+  async function connFrom(preferred) {
+    const c = client();
+    if (!c) return null;
+    const tables = preferred ? [preferred, ...CONN_TABLES.filter(t => t !== preferred)] : CONN_TABLES;
+    return { c, tables };
+  }
+
+  async function insertConnection(row) {
+    const ctx = await connFrom();
+    if (!ctx) throw new Error('Not authenticated');
+    let lastErr = null;
+    for (const table of ctx.tables) {
+      const { data, error } = await ctx.c.from(table).insert(row).select().single();
+      if (!error) return { data, table };
+      lastErr = error;
+      if (error.code === '23505') throw new Error('Request already sent');
+      // 42P01 = undefined_table — try next
+      if (error.code !== '42P01' && !(error.message || '').includes('does not exist')) {
+        // permission or validation on this table — still try fallback once
+        if (table === ctx.tables[ctx.tables.length - 1]) break;
+      }
+    }
+    throw lastErr || new Error('Could not create connection');
+  }
+
+  async function selectConnection(filterFn) {
+    const ctx = await connFrom();
+    if (!ctx) return null;
+    for (const table of ctx.tables) {
+      try {
+        const res = await filterFn(ctx.c.from(table), table);
+        if (res && res.data) return { ...res, table };
+        if (res && res.error && res.error.code === '42P01') continue;
+        if (res && !res.error) return { data: res.data, table };
+      } catch (e) {
+        continue;
+      }
+    }
+    return { data: null, table: null };
+  }
+
+  async function sendFriendRequest(addresseeId) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    if (addresseeId === u.id) throw new Error('Cannot friend yourself');
+    // Match Android behaviour: if reverse pending exists, accept it
+    const existing = await getFriendshipStatus(addresseeId);
+    if (existing) {
+      if (existing.status === 'accepted') return existing;
+      if (existing.status === 'pending' && existing.requester_id === u.id) return existing;
+      if (existing.status === 'pending' && existing.addressee_id === u.id) {
+        await respondFriendRequest(existing.id, true);
+        return { ...existing, status: 'accepted' };
+      }
+    }
+    const { data } = await insertConnection({
+      requester_id: u.id, addressee_id: addresseeId, status: 'pending'
+    });
+    await createNotification({
+      userId: addresseeId, actorId: u.id, type: 'friend_request',
+      title: 'Friend request', body: `${u.fullName} sent you a friend request`,
+      link: '#notifications'
+    });
+    return data;
+  }
+
+  async function respondFriendRequest(friendshipId, accept) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    let fr = null;
+    let tableUsed = null;
+    for (const table of CONN_TABLES) {
+      const { data, error } = await c.from(table).select('*').eq('id', friendshipId).maybeSingle();
+      if (!error && data) { fr = data; tableUsed = table; break; }
+    }
+    if (!fr || fr.addressee_id !== u.id) throw new Error('Not allowed');
+    if (accept) {
+      await c.from(tableUsed).update({ status: 'accepted' }).eq('id', friendshipId);
+      await createNotification({
+        userId: fr.requester_id, actorId: u.id, type: 'friend_accepted',
+        title: 'Friend request accepted', body: `${u.fullName} accepted your friend request`
+      });
+    } else {
+      // Android deletes declined requests; web mirrors that when possible
+      const { error } = await c.from(tableUsed).delete().eq('id', friendshipId);
+      if (error) await c.from(tableUsed).update({ status: 'rejected' }).eq('id', friendshipId);
+    }
+    return true;
+  }
+
+  async function getFriendRequests() {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    for (const table of CONN_TABLES) {
+      const { data, error } = await c.from(table)
+        .select(`*, requester:profiles!requester_id (id, full_name, avatar_url, programme)`)
+        .eq('addressee_id', u.id).eq('status', 'pending');
+      if (!error) return data || [];
+    }
+    return [];
+  }
+
+  async function getFriends() {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    for (const table of CONN_TABLES) {
+      const { data, error } = await c.from(table)
+        .select(`*, requester:profiles!requester_id (*), addressee:profiles!addressee_id (*)`)
+        .eq('status', 'accepted')
+        .or(`requester_id.eq.${u.id},addressee_id.eq.${u.id}`);
+      if (!error) {
+        return (data || []).map(f => {
+          const other = f.requester_id === u.id ? f.addressee : f.requester;
+          return other;
+        });
+      }
+    }
+    return [];
+  }
+
+  async function getFriendshipStatus(otherId) {
+    const c = client(); const u = user();
+    if (!c || !u) return null;
+    for (const table of CONN_TABLES) {
+      const { data, error } = await c.from(table)
+        .select('*')
+        .or(`and(requester_id.eq.${u.id},addressee_id.eq.${otherId}),and(requester_id.eq.${otherId},addressee_id.eq.${u.id})`)
+        .maybeSingle();
+      if (!error && data) return data;
+      if (!error && !data) {
+        // table exists but no row — still check other table for legacy rows
+        continue;
+      }
+    }
+    return null;
+  }
+
+  async function blockUser(otherId) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    if (!otherId || otherId === u.id) throw new Error('Invalid user');
+    const existing = await getFriendshipStatus(otherId);
+    if (existing) {
+      for (const table of CONN_TABLES) {
+        const { error } = await c.from(table).update({ status: 'blocked' }).eq('id', existing.id);
+        if (!error) return true;
+      }
+    } else {
+      await insertConnection({ requester_id: u.id, addressee_id: otherId, status: 'blocked' });
+    }
+    return true;
+  }
+
+  /** True if either user blocked the other (either direction). */
+  async function isBlockedEitherWay(otherId) {
+    const c = client(); const u = user();
+    if (!c || !u || !otherId) return false;
+    try {
+      const { data, error } = await c.rpc('users_blocked', { a: u.id, b: otherId });
+      if (!error && typeof data === 'boolean') return data;
+    } catch (e) {}
+    // Fallback without RPC
+    const st = await getFriendshipStatus(otherId);
+    return !!(st && st.status === 'blocked');
+  }
+
+  async function unblockUser(otherId) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    const existing = await getFriendshipStatus(otherId);
+    if (!existing || existing.status !== 'blocked') return true;
+    for (const table of CONN_TABLES) {
+      const { error } = await c.from(table).delete().eq('id', existing.id);
+      if (!error) return true;
+    }
+    return true;
+  }
+
+  // ---------- NOTIFICATIONS ----------
+  async function createNotification({ userId, actorId, type, title, body, link, meta }) {
+    const c = client();
+    const u = user();
+    if (!c || !u || !userId) return null;
+    // actor_id must be the authenticated user (RLS: auth.uid() = actor_id).
+    const payload = {
+      user_id: userId,
+      actor_id: u.id,
+      type: type || 'general',
+      title: title || 'Stude-Co',
+      body: body || '',
+      link: link || null,
+      meta: meta || {},
+      is_read: false
+    };
+    let data = null;
+    let error = null;
+    ({ data, error } = await c.from('notifications').insert(payload).select().single());
+    // Retry without meta if column/type mismatch
+    if (error && /meta|column/i.test(error.message || '')) {
+      const { meta: _m, ...rest } = payload;
+      ({ data, error } = await c.from('notifications').insert(rest).select().single());
+    }
+    if (error) {
+      console.warn('createNotification failed', error.message || error);
+      return null;
+    }
+    // Best-effort Web Push to recipient (works when their browser is closed)
+    try {
+      if (userId && userId !== u.id) {
+        dispatchWebPush({
+          userId,
+          title: title || 'Stude-Co',
+          body: body || '',
+          url: link || 'dashboard.html',
+          tag: type || 'studeco'
+        });
+      }
+    } catch (e) {}
+    return data;
+  }
+
+  /** Fire-and-forget push via Express backend (requires VAPID + web-push). */
+  function dispatchWebPush({ userId, title, body, url, tag }) {
+    try {
+      const base = (cfg.API_BASE_URL || '').replace(/\/$/, '');
+      if (!base || base.indexOf('YOUR_BACKEND') >= 0) return;
+      const run = async () => {
+        const c = client();
+        if (!c) return;
+        const { data: sess } = await c.auth.getSession();
+        const token = sess && sess.session && sess.session.access_token;
+        if (!token) return;
+        await fetch(base + '/push/notify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + token
+          },
+          body: JSON.stringify({ userId, title, body, url, tag })
+        });
+      };
+      run().catch(function () {});
+    } catch (e) {}
+  }
+
+  async function getNotifications(limit = 30) {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    // Prefer embed actor profile; fall back to plain rows if relationship is missing
+    let { data, error } = await c.from('notifications')
+      .select(`*, actor:profiles!actor_id (id, full_name, avatar_url)`)
+      .eq('user_id', u.id).order('created_at', { ascending: false }).limit(limit);
+    if (error) {
+      console.warn('getNotifications embed failed', error.message);
+      ({ data, error } = await c.from('notifications')
+        .select('*')
+        .eq('user_id', u.id).order('created_at', { ascending: false }).limit(limit));
+      if (error) {
+        console.warn('getNotifications failed', error.message);
+        return [];
+      }
+    }
+    return data || [];
+  }
+
+  async function markNotificationsRead() {
+    const c = client(); const u = user();
+    if (!c || !u) return;
+    await c.from('notifications').update({ is_read: true }).eq('user_id', u.id).eq('is_read', false);
+  }
+
+  async function unreadMessageCount() {
+    const c = client(); const u = user();
+    if (!c || !u) return 0;
+    try {
+      const { data: memberships } = await c.from('conversation_members')
+        .select('conversation_id, last_read_at').eq('user_id', u.id);
+      if (!memberships || !memberships.length) return 0;
+      let total = 0;
+      for (const m of memberships) {
+        let q = c.from('messages').select('*', { count: 'exact', head: true })
+          .eq('conversation_id', m.conversation_id)
+          .neq('sender_id', u.id);
+        if (m.last_read_at) q = q.gt('created_at', m.last_read_at);
+        const { count } = await q;
+        total += count || 0;
+      }
+      return total;
+    } catch (e) { return 0; }
+  }
+
+  async function sendAdminMessage({ subject, body, category }) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const { data, error } = await c.from('admin_messages').insert({
+      sender_id: u.id,
+      subject: (subject || 'Support').slice(0, 200),
+      body: (body || '').slice(0, 5000),
+      category: category || 'general'
+    }).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function getMyAdminMessages() {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    const { data } = await c.from('admin_messages').select('*').eq('sender_id', u.id).order('created_at', { ascending: false });
+    return data || [];
+  }
+
+  async function getInstitutionsList() {
+    const c = client();
+    if (!c) return [];
+    const { data } = await c.from('institutions').select('*').eq('is_active', true).order('name');
+    return data || [];
+  }
+
+  async function unreadNotificationCount() {
+    const c = client(); const u = user();
+    if (!c || !u) return 0;
+    const { count } = await c.from('notifications').select('*', { count: 'exact', head: true })
+      .eq('user_id', u.id).eq('is_read', false);
+    return count || 0;
+  }
+
+  // ---------- MESSAGES ----------
+  async function getMyConversations() {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    const { data: memberships } = await c.from('conversation_members')
+      .select('conversation_id, last_read_at, conversation:conversations(*)')
+      .eq('user_id', u.id);
+    const result = [];
+    for (const row of (memberships || [])) {
+      const conv = row.conversation;
+      if (!conv) continue;
+      const { data: members } = await c.from('conversation_members')
+        .select(`user:profiles!user_id (id, full_name, avatar_url, last_seen, last_seen_at, is_online)`)
+        .eq('conversation_id', conv.id);
+      const others = (members || []).map(m => m.user).filter(u2 => u2 && u2.id !== u.id);
+      // last message preview
+      const { data: lastMsgs } = await c.from('messages')
+        .select('id, content, sender_id, created_at, is_deleted')
+        .eq('conversation_id', conv.id)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      const last = (lastMsgs && lastMsgs[0]) || null;
+      // unread from others after last_read_at
+      let unread = 0;
+      try {
+        let q = c.from('messages').select('*', { count: 'exact', head: true })
+          .eq('conversation_id', conv.id)
+          .neq('sender_id', u.id);
+        if (row.last_read_at) q = q.gt('created_at', row.last_read_at);
+        const { count } = await q;
+        unread = count || 0;
+      } catch (e) { unread = 0; }
+      result.push({
+        ...conv,
+        members: members || [],
+        other: others[0] || null,
+        last_message: last && !last.is_deleted ? (last.content || 'Attachment') : (last ? 'Message deleted' : ''),
+        last_message_at: last ? last.created_at : conv.updated_at || conv.created_at,
+        unread_count: unread,
+        last_read_at: row.last_read_at
+      });
+    }
+    result.sort(function (a, b) {
+      const ta = new Date(a.last_message_at || 0).getTime();
+      const tb = new Date(b.last_message_at || 0).getTime();
+      return tb - ta;
+    });
+    return result;
+  }
+
+  async function getMessages(conversationId) {
+    const c = client();
+    if (!c) return [];
+    const { data } = await c.from('messages')
+      .select(`*, sender:profiles!sender_id (id, full_name, avatar_url)`)
+      .eq('conversation_id', conversationId).order('created_at', { ascending: true });
+    return (data || []).filter(m => m && m.is_deleted !== true);
+  }
+
+  async function sendMessage(conversationId, content, attachment = null) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    // Enforce block: cannot message users you blocked or who blocked you
+    try {
+      const { data: members } = await c.from('conversation_members')
+        .select('user_id').eq('conversation_id', conversationId);
+      for (const m of (members || [])) {
+        if (m.user_id === u.id) continue;
+        if (await isBlockedEitherWay(m.user_id)) {
+          throw new Error('You cannot message this user. Unblock them first to continue.');
+        }
+      }
+    } catch (e) {
+      if (e && /cannot message|Unblock/i.test(e.message)) throw e;
+    }
+    const body = (content || '').trim();
+    if (!body && !attachment?.url) throw new Error('Message cannot be empty');
+    const row = {
+      conversation_id: conversationId,
+      sender_id: u.id,
+      content: body || (attachment ? ' ' : '')
+    };
+    if (attachment?.url) {
+      row.attachment_url = attachment.url;
+      row.attachment_type = attachment.type || 'other';
+    }
+    let { data, error } = await c.from('messages').insert(row)
+      .select(`*, sender:profiles!sender_id (id, full_name, avatar_url)`).single();
+    if (error && /attachment/i.test(error.message)) {
+      // Pre-v7 schema fallback
+      ({ data, error } = await c.from('messages').insert({
+        conversation_id: conversationId, sender_id: u.id, content: body
+      }).select(`*, sender:profiles!sender_id (id, full_name, avatar_url)`).single());
+    }
+    if (error) throw error;
+    // Notify other members (best-effort)
+    try {
+      const { data: members } = await c.from('conversation_members')
+        .select('user_id').eq('conversation_id', conversationId);
+      for (const m of (members || [])) {
+        if (m.user_id === u.id) continue;
+        await createNotification({
+          userId: m.user_id,
+          actorId: u.id,
+          type: 'message',
+          title: 'New message',
+          body: (u.fullName || 'Someone') + ': ' + (body || 'Sent an attachment').slice(0, 80),
+          link: 'messages.html'
+        });
+      }
+    } catch (e) {}
+    return data;
+  }
+
+  async function editMessage(messageId, content) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const body = (content || '').trim();
+    if (!body) throw new Error('Message cannot be empty');
+    const { data, error } = await c.from('messages').update({
+      content: body,
+      edited_at: new Date().toISOString()
+    }).eq('id', messageId).eq('sender_id', u.id).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function deleteMessage(messageId) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const { error } = await c.from('messages').update({ is_deleted: true, content: '' })
+      .eq('id', messageId).eq('sender_id', u.id);
+    if (error) {
+      const { error: e2 } = await c.from('messages').delete().eq('id', messageId).eq('sender_id', u.id);
+      if (e2) throw e2;
+    }
+    return true;
+  }
+
+  async function markConversationRead(conversationId) {
+    const c = client(); const u = user();
+    if (!c || !u) return;
+    await c.from('conversation_members')
+      .update({ last_read_at: new Date().toISOString() })
+      .eq('conversation_id', conversationId).eq('user_id', u.id);
+  }
+
+  async function uploadMessageAttachment(file) {
+    await assertUploadAllowed('chat');
+    requireActive();
+    if (!file) throw new Error('No file');
+    if (file.size > 20 * 1024 * 1024) throw new Error('File must be under 20 MB');
+    const isImage = file.type.startsWith('image/');
+    const isDoc = /pdf|msword|officedocument|text\//.test(file.type) || /\.(pdf|doc|docx|txt)$/i.test(file.name);
+    if (!isImage && !isDoc) throw new Error('Only images or documents (PDF/DOC) allowed');
+    // Align with Android StorageUploadHelper bucket: chat-attachments
+    const url = await uploadFileToCloud(file, {
+      folder: 'chat-attachments',
+      contentType: file.type || 'application/octet-stream'
+    });
+    return { url, type: isImage ? 'image' : 'document', name: file.name };
+  }
+
+  
+  async function startDirectConversation(otherUserId) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    if (!otherUserId || otherUserId === u.id) throw new Error('Invalid participant');
+    if (await isBlockedEitherWay(otherUserId)) {
+      throw new Error('You cannot message this user. Unblock them first to continue.');
+    }
+
+    // Prefer secure RPC when available (schema-v5)
+    const { data: rpcId, error: rpcErr } = await c.rpc('start_direct_conversation', { other_user: otherUserId });
+    if (!rpcErr && rpcId) {
+      return { id: rpcId };
+    }
+
+    // Fallback for environments without the RPC yet
+    const mine = await getMyConversations();
+    const existing = mine.find(cv => !cv.is_group && cv.other?.id === otherUserId);
+    if (existing) return existing;
+
+    const { data: conv, error } = await c.from('conversations').insert({ is_group: false }).select().single();
+    if (error) throw error;
+    // Insert self first so membership policy (post-v5) allows adding the peer
+    await c.from('conversation_members').insert({ conversation_id: conv.id, user_id: u.id });
+    const { error: peerErr } = await c.from('conversation_members').insert({ conversation_id: conv.id, user_id: otherUserId });
+    if (peerErr) {
+      // If peer insert fails under tight RLS, still return conversation (self is member)
+      console.warn('peer membership insert:', peerErr.message);
+    }
+    return conv;
+  }
+
+  // ---------- MARKETPLACE ----------
+  async function getListings({ visibility } = {}) {
+    const c = client(); const u = user();
+    if (!c) return [];
+    let q = c.from('marketplace_listings')
+      .select(`*, seller:profiles!seller_id (id, full_name, avatar_url, institution)`)
+      .eq('status', 'available').order('created_at', { ascending: false });
+    if (u?.educationLevel) q = q.or(`education_level.eq.${u.educationLevel},education_level.is.null`);
+    if (visibility === 'institution' && u?.institution) {
+      q = q.or(`visibility.eq.public,and(visibility.eq.institution,institution.eq.${u.institution})`);
+    }
+    const { data } = await q;
+    return data || [];
+  }
+
+  async function createListing(listing) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('marketplace', true))) {
+      throw new Error('Marketplace is temporarily disabled by the platform admin');
+    }
+    if (!(await isFeatureEnabled('allow_create_listing', true))) {
+      throw new Error('Creating listings is temporarily disabled by the platform admin');
+    }
+    const { data, error } = await c.from('marketplace_listings').insert({
+      seller_id: u.id,
+      title: listing.title,
+      description: listing.description,
+      category: listing.category || 'other',
+      price: listing.price || 0,
+      listing_type: listing.listing_type || 'sale',
+      condition: listing.condition || 'good',
+      institution: u.institution,
+      education_level: u.educationLevel,
+      visibility: listing.visibility || 'institution',
+      programme: listing.programme || u.programme || null
+    }).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function updateListingStatus(id, status) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    const { error } = await c.from('marketplace_listings').update({ status }).eq('id', id).eq('seller_id', u.id);
+    if (error) throw error;
+    return true;
+  }
+
+  // ---------- RESOURCES ----------
+  async function getResources({ groupId = null, subject = null, search = null } = {}) {
+    const c = client(); const u = user();
+    if (!c) return [];
+    let q = c.from('resources')
+      .select(`*, uploader:profiles!uploader_id (full_name, avatar_url)`)
+      .order('created_at', { ascending: false }).limit(80);
+    if (groupId) q = q.eq('group_id', groupId);
+    else if (u?.educationLevel) q = q.or(`education_level.eq.${u.educationLevel},education_level.is.null,visibility.eq.public`);
+    if (subject) q = q.ilike('subject', `%${subject}%`);
+    if (search) q = q.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
+    const { data, error } = await q;
+    if (error) { console.error(error); return []; }
+    return data || [];
+  }
+
+  async function createResource(meta) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('resources', true))) {
+      throw new Error('Study Hub is temporarily disabled by the platform admin');
+    }
+    if (!meta.title || !String(meta.title).trim()) throw new Error('Title required');
+    const row = {
+      uploader_id: u.id,
+      title: String(meta.title).trim(),
+      description: meta.description || '',
+      subject: meta.subject || '',
+      institution: u.institution,
+      education_level: u.educationLevel,
+      visibility: meta.visibility || 'institution',
+      programme: meta.programme || u.programme || null,
+      file_url: meta.file_url || null,
+      file_type: meta.file_type || meta.mime_type || null,
+      group_id: meta.groupId || null
+    };
+    if (meta.resource_type) row.resource_type = meta.resource_type;
+    if (meta.file_size) row.file_size = meta.file_size;
+    if (meta.mime_type) row.mime_type = meta.mime_type;
+    const { data, error } = await c.from('resources').insert(row).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function uploadResourceFile(file) {
+    await assertUploadAllowed('resource');
+    requireActive();
+    if (!file) throw new Error('No file selected');
+    if (file.size > 15 * 1024 * 1024) throw new Error('File must be under 15 MB');
+    const allowed = /pdf|image\/|msword|officedocument|text\/plain|presentation/;
+    if (!allowed.test(file.type) && !/\.(pdf|png|jpe?g|gif|webp|doc|docx|ppt|pptx|txt)$/i.test(file.name)) {
+      throw new Error('Unsupported file type');
+    }
+    // Align with Android StorageUploadHelper bucket: study-resources
+    const url = await uploadFileToCloud(file, {
+      folder: 'study-resources',
+      contentType: file.type || 'application/octet-stream'
+    });
+    return { url, mime: file.type, size: file.size, name: file.name };
+  }
+
+  async function toggleResourceBookmark(resourceId) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const { data: existing } = await c.from('resource_bookmarks').select('resource_id')
+      .eq('resource_id', resourceId).eq('user_id', u.id).maybeSingle();
+    if (existing) {
+      await c.from('resource_bookmarks').delete().eq('resource_id', resourceId).eq('user_id', u.id);
+      return false;
+    }
+    const { error } = await c.from('resource_bookmarks').insert({ resource_id: resourceId, user_id: u.id });
+    if (error) throw error;
+    return true;
+  }
+
+  async function deleteResource(resourceId) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const { error } = await c.from('resources').delete().eq('id', resourceId).eq('uploader_id', u.id);
+    if (error) throw error;
+    return true;
+  }
+
+  // ---------- TASKS ----------
+  async function getTasks() {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    const { data } = await c.from('tasks').select('*').eq('user_id', u.id).order('due_date', { ascending: true });
+    return data || [];
+  }
+
+  async function createTask(title, dueDate, priority = 'normal', notes = '', category = 'general') {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    if (!title || !String(title).trim()) throw new Error('Task title required');
+    const row = {
+      user_id: u.id,
+      title: String(title).trim(),
+      due_date: dueDate || null,
+      priority: priority || 'normal'
+    };
+    if (notes) row.notes = notes;
+    if (category) row.category = category;
+    const { data, error } = await c.from('tasks').insert(row).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function toggleTask(id, completed) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    await c.from('tasks').update({ completed: !!completed }).eq('id', id).eq('user_id', u.id);
+    return true;
+  }
+
+  async function deleteTask(id) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    await c.from('tasks').delete().eq('id', id).eq('user_id', u.id);
+    return true;
+  }
+
+  // ---------- OPPORTUNITIES ----------
+  async function getOpportunities({ category = null } = {}) {
+    const c = client(); const u = user();
+    if (!c) return [];
+    let q = c.from('opportunities').select('*').order('deadline', { ascending: true });
+    if (u?.educationLevel) q = q.or(`education_level.eq.${u.educationLevel},education_level.is.null,visibility.eq.public`);
+    if (category) q = q.eq('category', category);
+    const { data } = await q;
+    return data || [];
+  }
+
+  async function toggleSaveOpportunity(opportunityId) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const { data: existing } = await c.from('saved_opportunities').select('opportunity_id')
+      .eq('opportunity_id', opportunityId).eq('user_id', u.id).maybeSingle();
+    if (existing) {
+      await c.from('saved_opportunities').delete().eq('opportunity_id', opportunityId).eq('user_id', u.id);
+      return false;
+    }
+    const { error } = await c.from('saved_opportunities').insert({ opportunity_id: opportunityId, user_id: u.id });
+    if (error) throw error;
+    return true;
+  }
+
+  async function getSavedOpportunityIds() {
+    const c = client(); const u = user();
+    if (!c || !u) return {};
+    const { data } = await c.from('saved_opportunities').select('opportunity_id').eq('user_id', u.id);
+    const map = {};
+    (data || []).forEach(r => { map[r.opportunity_id] = true; });
+    return map;
+  }
+
+  async function submitReport({ targetType, targetId, reason, details }) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    const { data, error } = await c.from('reports').insert({
+      reporter_id: u.id,
+      target_type: targetType,
+      target_id: String(targetId),
+      reason,
+      details: details || null
+    }).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  let _flagCache = null;
+  let _flagCacheAt = 0;
+
+  /**
+   * Map admin live control plane (app_config) → web feature flag keys.
+   * Keys match Android AppConfigDto + control-plane mirror into feature_flags.
+   */
+  function mapAppConfigToFlags(appCfg, target) {
+    if (!appCfg || typeof appCfg !== 'object') return target;
+    const allowUp = appCfg.allow_uploads !== false;
+    target.marketplace = appCfg.feature_marketplace !== false;
+    target.messaging = appCfg.feature_messaging !== false;
+    target.planner = appCfg.feature_planner !== false;
+    target.aiTutor = appCfg.feature_ai_tutor !== false;
+    target.opportunities = appCfg.feature_opportunities !== false;
+    target.resources = appCfg.feature_study_hub !== false;
+    target.communities = appCfg.feature_communities !== false;
+    target.friends = appCfg.feature_communities !== false; // connections live under social/communities track
+    target.uploads_posts = allowUp && appCfg.allow_post_image_uploads !== false;
+    target.uploads_chat = allowUp && appCfg.allow_chat_attachments !== false;
+    target.uploads_resources = allowUp && appCfg.allow_study_hub_uploads !== false;
+    target.uploads_avatar = allowUp;
+    target.group_avatars = allowUp;
+    target.opportunity_user_posts = appCfg.allow_post_opportunity !== false;
+    target.notifications = appCfg.show_notifications_tab !== false;
+    target.notif_messages = appCfg.allow_in_app_notifications !== false;
+    target.notif_groups = appCfg.allow_in_app_notifications !== false;
+    target.notif_social = appCfg.allow_in_app_notifications !== false;
+    target.notif_admin = appCfg.allow_in_app_notifications !== false;
+    target.maintenance_mode = !!appCfg.maintenance_mode;
+    target.maintenance_message = appCfg.maintenance_message || '';
+    target.global_announcement_enabled = !!appCfg.global_announcement_enabled;
+    target.global_announcement_title = appCfg.global_announcement_title || '';
+    target.global_announcement_body = appCfg.global_announcement_body || '';
+    target.global_announcement_cta_url = appCfg.global_announcement_cta_url || '';
+    target.allow_create_post = appCfg.allow_create_post !== false;
+    target.allow_create_listing = appCfg.allow_create_listing !== false;
+    target.allow_create_community = appCfg.allow_create_community !== false;
+    target.allow_comments = appCfg.allow_comments !== false;
+    target.allow_registration = appCfg.allow_registration !== false;
+    target.allow_push_notifications = appCfg.allow_push_notifications !== false;
+    target._appConfig = appCfg;
+    return target;
+  }
+
+  async function fetchLiveConfigFromControlPlane() {
+    try {
+      const c = cfg();
+      const base = (c.CONTROL_PLANE_URL || c.API_BASE_URL || '').replace(/\/api\/?$/, '').replace(/\/$/, '');
+      if (!base || base.includes('YOUR_')) return null;
+      const res = await fetch(base + '/api/live-config', { method: 'GET' });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return json && json.config ? json.config : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function getFeatureFlags(force = false) {
+    const now = Date.now();
+    if (!force && _flagCache && (now - _flagCacheAt) < 30000) return _flagCache;
+    const c = client();
+    const defaults = Object.assign({}, (cfg().FEATURES || {}));
+    const map = Object.assign({}, defaults);
+
+    // 1) Legacy feature_flags table (may be mirrored from app_config by admin API)
+    if (c) {
+      try {
+        const { data, error } = await c.from('feature_flags').select('key, enabled');
+        if (!error && Array.isArray(data)) {
+          data.forEach(function (f) {
+            if (f && f.key != null) map[f.key] = !!f.enabled;
+          });
+        }
+      } catch (e) {
+        console.warn('getFeatureFlags feature_flags:', e && e.message);
+      }
+      // 2) Primary: app_config (same row admin dashboard edits)
+      try {
+        const { data: appCfg, error } = await c.from('app_config').select('*').eq('id', 'global').maybeSingle();
+        if (!error && appCfg) mapAppConfigToFlags(appCfg, map);
+      } catch (e2) {
+        console.warn('getFeatureFlags app_config:', e2 && e2.message);
+      }
+    }
+
+    // 3) Control plane HTTP (works even if RLS blocks app_config for anon)
+    try {
+      const remote = await fetchLiveConfigFromControlPlane();
+      if (remote) mapAppConfigToFlags(remote, map);
+    } catch (e3) {}
+
+    _flagCache = map;
+    _flagCacheAt = now;
+    return map;
+  }
+
+  async function isFeatureEnabled(key, fallback = true) {
+    const flags = await getFeatureFlags();
+    if (flags[key] === undefined) return fallback;
+    return !!flags[key];
+  }
+
+  async function assertUploadAllowed(kind) {
+    const keyMap = {
+      post: 'uploads_posts',
+      chat: 'uploads_chat',
+      resource: 'uploads_resources',
+      avatar: 'uploads_avatar'
+    };
+    const key = keyMap[kind] || kind;
+    const ok = await isFeatureEnabled(key, true);
+    if (!ok) throw new Error('Uploads are temporarily disabled by the platform admin');
+  }
+
+  async function deletePost(postId) {
+    return softDeletePost(postId);
+  }
+
+  async function deleteComment(commentId) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    const { error } = await c.from('post_comments').delete().eq('id', commentId).eq('author_id', u.id);
+    if (error) throw error;
+    return true;
+  }
+
+  async function requestProfileChange(field, newValue) {
+    const c = client(); const u = user();
+    if (!c || !u) throw new Error('Not authenticated');
+    const oldVal = u[field] || u.educationLevel || u.institution || '';
+    const { error } = await c.from('profile_change_requests').insert({
+      user_id: u.id, field, old_value: String(oldVal), new_value: String(newValue)
+    });
+    if (error) throw error;
+    return true;
+  }
+
+  // ---------- SINGLE POST (shared link preview) ----------
+  async function getPostById(postId) {
+    const c = client();
+    if (!c || !postId) return null;
+    const { data, error } = await c.from('posts').select(`
+      id, content, post_type, visibility, likes_count, comments_count, created_at,
+      institution, education_level, programme, group_id, image_url, link_url, edited_at, is_deleted,
+      author:profiles!author_id (id, full_name, avatar_url, institution, programme, education_level, is_verified, email_verified, institution_verified)
+    `).eq('id', postId).maybeSingle();
+    if (error || !data || data.is_deleted) return null;
+    return data;
+  }
+
+  // ---------- GROUP AVATAR / INVITES / POLLS ----------
+  async function uploadGroupAvatar(groupId, file) {
+    const c = client();
+    requireActive();
+    if (!c) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('group_avatars'))) throw new Error('Group avatars are disabled by admin');
+    if (!file) throw new Error('No image selected');
+    if (file.size > 2 * 1024 * 1024) throw new Error('Image must be under 2 MB');
+    const mem = await isGroupMember(groupId);
+    if (!mem || (mem.role !== 'admin' && mem.role !== 'moderator')) throw new Error('Only group admins can set the photo');
+    const publicUrl = await uploadFileToCloud(file, {
+      folder: 'groups',
+      groupId,
+      contentType: file.type || 'image/jpeg'
+    });
+    const avatar_url = publicUrl + (publicUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
+    const { error } = await c.from('groups').update({ avatar_url }).eq('id', groupId);
+    if (error) throw error;
+    return avatar_url;
+  }
+
+  async function inviteFriendsToGroup(groupId, friendIds) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const mem = await isGroupMember(groupId);
+    if (!mem) throw new Error('Join the group first');
+    const ids = (friendIds || []).filter(Boolean);
+    if (!ids.length) throw new Error('Select at least one friend');
+    const rows = ids.map(id => ({
+      group_id: groupId,
+      inviter_id: u.id,
+      invitee_id: id,
+      status: 'pending'
+    }));
+    const { error } = await c.from('group_invitations').upsert(rows, { onConflict: 'group_id,invitee_id' });
+    if (error) throw error;
+    // Best-effort notifications
+    for (const fid of ids) {
+      try {
+        await createNotification({
+          userId: fid,
+          type: 'group_invite',
+          title: 'Group invitation',
+          body: (u.fullName || 'A friend') + ' invited you to a group',
+          link: 'communities.html#group:' + groupId,
+          actorId: u.id
+        });
+      } catch (e) {}
+    }
+    return true;
+  }
+
+  async function getMyGroupInvitations() {
+    const c = client();
+    const u = user();
+    if (!c || !u) return [];
+    const { data } = await c.from('group_invitations')
+      .select(`*, group:groups(id, name, description, avatar_url), inviter:profiles!inviter_id(id, full_name, avatar_url)`)
+      .eq('invitee_id', u.id).eq('status', 'pending').order('created_at', { ascending: false });
+    return data || [];
+  }
+
+  async function respondGroupInvitation(inviteId, accept) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const { data: inv, error } = await c.from('group_invitations').select('*').eq('id', inviteId).eq('invitee_id', u.id).single();
+    if (error || !inv) throw new Error('Invitation not found');
+    await c.from('group_invitations').update({ status: accept ? 'accepted' : 'declined' }).eq('id', inviteId);
+    if (accept) {
+      await c.from('group_members').upsert({ group_id: inv.group_id, user_id: u.id, role: 'member' }, { onConflict: 'group_id,user_id' });
+    }
+    return { groupId: inv.group_id, accepted: !!accept };
+  }
+
+  async function getGroupPolls(groupId) {
+    const c = client();
+    const u = user();
+    if (!c || !groupId) return [];
+    const { data: polls, error } = await c.from('group_polls')
+      .select(`*, creator:profiles!created_by(full_name)`)
+      .eq('group_id', groupId).order('created_at', { ascending: false }).limit(20);
+    if (error) return [];
+    const ids = (polls || []).map(p => p.id);
+    let votes = [];
+    if (ids.length) {
+      const { data: v } = await c.from('group_poll_votes').select('*').in('poll_id', ids);
+      votes = v || [];
+    }
+    return (polls || []).map(p => {
+      const pv = votes.filter(v => v.poll_id === p.id);
+      const counts = {};
+      (p.options || []).forEach((_, i) => { counts[i] = 0; });
+      pv.forEach(v => { counts[v.option_index] = (counts[v.option_index] || 0) + 1; });
+      const mine = pv.find(v => v.user_id === u?.id);
+      return Object.assign({}, p, { voteCounts: counts, totalVotes: pv.length, myVote: mine ? mine.option_index : null });
+    });
+  }
+
+  async function createGroupPoll(groupId, question, options) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('group_polls'))) throw new Error('Polls are disabled by admin');
+    const mem = await isGroupMember(groupId);
+    if (!mem) throw new Error('Members only');
+    const opts = (options || []).map(o => String(o).trim()).filter(Boolean).slice(0, 6);
+    if (!question || opts.length < 2) throw new Error('Question and at least 2 options required');
+    const { data, error } = await c.from('group_polls').insert({
+      group_id: groupId,
+      created_by: u.id,
+      question: String(question).trim(),
+      options: opts
+    }).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  async function voteGroupPoll(pollId, optionIndex) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    const idx = parseInt(optionIndex, 10);
+    if (isNaN(idx) || idx < 0) throw new Error('Invalid option');
+    const { data: poll } = await c.from('group_polls').select('*').eq('id', pollId).single();
+    if (!poll || poll.is_closed) throw new Error('Poll closed or missing');
+    const { error } = await c.from('group_poll_votes').upsert({
+      poll_id: pollId,
+      user_id: u.id,
+      option_index: idx
+    }, { onConflict: 'poll_id,user_id' });
+    if (error) throw error;
+    return true;
+  }
+
+  async function createOpportunity(opp) {
+    const c = client();
+    const u = requireActive();
+    if (!c) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('opportunity_user_posts'))) throw new Error('Student opportunity posts are disabled by admin');
+    if (!opp.title || !String(opp.title).trim()) throw new Error('Title required');
+    // Schema column is `link` (not link_url)
+    const row = {
+      title: String(opp.title).trim(),
+      description: opp.description || '',
+      category: opp.category || 'other',
+      link: opp.link_url || opp.link || null,
+      deadline: opp.deadline || null,
+      institution: u.institution,
+      education_level: u.educationLevel,
+      visibility: 'public',
+      created_by: u.id,
+      is_active: true
+    };
+    const { data, error } = await c.from('opportunities').insert(row).select().single();
+    if (error) throw error;
+    return data;
+  }
+
+  return {
+    submitReport, getFeatureFlags, isFeatureEnabled, assertUploadAllowed, deletePost, adminDeletePost, deleteComment, requestProfileChange, markNotificationRead,
+    normalizeEducationLevel, viewerEducationLevel, getPosts, getPostById, createPost, toggleLike, hasLiked, getMyReactionMap, addComment, getComments,
+    toggleBookmark, getMyBookmarks, isBookmarked, getBookmarkMap, sharePost,
+    updatePost, softDeletePost, uploadPostImage, uploadFileToCloud,
+    searchStudents, searchPosts, getPublicProfile,
+    getGroups, getGroup, getGroupMembers, createGroup, joinGroup, leaveGroup, myGroups,
+    isGroupMember, approveJoinRequest, getJoinRequests, removeMember,
+    uploadGroupAvatar, inviteFriendsToGroup, getMyGroupInvitations, respondGroupInvitation,
+    setMemberRole, updateGroupInfo,
+    getGroupPolls, createGroupPoll, voteGroupPoll,
+    sendFriendRequest, respondFriendRequest, getFriendRequests, getFriends, getFriendshipStatus, blockUser, unblockUser, isBlockedEitherWay,
+    createNotification, getNotifications, markNotificationsRead, unreadNotificationCount, unreadMessageCount,
+    sendAdminMessage, getMyAdminMessages, getInstitutionsList,
+    getMyConversations, getMessages, sendMessage, editMessage, deleteMessage, markConversationRead,
+    uploadMessageAttachment, startDirectConversation,
+    getListings, createListing, updateListingStatus,
+    getResources, createResource, uploadResourceFile, toggleResourceBookmark, deleteResource,
+    getTasks, createTask, toggleTask, deleteTask,
+    getOpportunities, createOpportunity, toggleSaveOpportunity, getSavedOpportunityIds
+  };
+})();
+window.StudeCoDB = StudeCoDB;

@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="theme-color" content="#1a56db" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="author" content="Celma Tech">
+  <meta name="keywords" content="Stude-Co signup, create student account Malawi, university registration, secondary school app, free student network, Celma Tech, KUHES, UNIMA, MUBAS">
+  <title>Sign up – Stude-Co</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="icon" href="assets/logo-sm.png" type="image/png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <div class="auth-page">
+    <div class="auth-card">
+      <a href="/" class="logo">
+        <img src="assets/logo-sm.png" alt="Stude-Co" width="32" height="32" onerror="this.style.display='none'" />
+        <span>Stude-Co</span>
+      </a>
+      <h1>Create your account</h1>
+      <p class="subtitle">Join your institution’s digital campus</p>
+      <div class="error-msg" id="errorMsg"></div>
+      <div class="error-msg" id="infoMsg" style="background:#eff6ff;color:#1e40af;display:none"></div>
+
+      <form id="signupForm">
+        <div class="form-group">
+          <label for="fullName">Full name</label>
+          <input type="text" id="fullName" required placeholder="e.g. Chisomo Banda" autocomplete="name" />
+        </div>
+        <div class="form-group">
+          <label for="educationLevel">Education level</label>
+          <select id="educationLevel" required>
+            <option value="">Select…</option>
+            <option value="secondary">Secondary school</option>
+            <option value="university">University</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="institution">Institution / school</label>
+          <select id="institution" required>
+            <option value="">Select education level first…</option>
+          </select>
+          <small id="instHint" style="color:var(--text-muted);font-size:0.8rem;display:block;margin-top:0.35rem"></small>
+        </div>
+        <div class="form-group">
+          <label for="email">Email address</label>
+          <input type="email" id="email" required placeholder="you@example.com" autocomplete="email" />
+          <small id="emailHint" style="color:var(--text-muted);font-size:0.8rem;display:block;margin-top:0.35rem"></small>
+        </div>
+        <div class="form-group">
+          <label for="password">Password</label>
+          <input type="password" id="password" required minlength="8" placeholder="At least 8 characters" autocomplete="new-password" />
+        </div>
+        <div class="form-group">
+          <label for="country">Country</label>
+          <select id="country" required>
+            <option value="MW" selected>Malawi</option>
+            <option value="ZM">Zambia</option>
+            <option value="TZ">Tanzania</option>
+            <option value="KE">Kenya</option>
+            <option value="OTHER">Other</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="programme">Programme / Class / Form</label>
+          <input type="text" id="programme" placeholder="e.g. BSc Medicine Year 2 or Form 4" />
+        </div>
+        <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:1rem">
+          By signing up you agree to our <a href="terms" target="_blank">Terms</a> and
+          <a href="privacy" target="_blank">Privacy Policy</a>.
+        </p>
+        <button type="submit" class="btn btn-primary" style="width:100%" id="submitBtn">Create account</button>
+      </form>
+
+      <div style="display:flex;align-items:center;gap:0.75rem;margin:1.25rem 0;color:var(--text-muted);font-size:0.85rem">
+        <div style="flex:1;height:1px;background:var(--border)"></div> or
+        <div style="flex:1;height:1px;background:var(--border)"></div>
+      </div>
+      <button type="button" class="google-btn" id="googleBtn">Continue with Google</button>
+      <p class="auth-footer">Already have an account? <a href="login">Log in</a></p>
+    </div>
+  </div>
+  <script src="js/config.js"></script>
+  <script src="js/download-banner.js"></script>
+    <script src="js/auth.js"></script>
+  <script>
+    (async function redirectIfLoggedIn() {
+      try {
+        if (StudeCoAuth.hasRealKeys && StudeCoAuth.hasRealKeys()) await StudeCoAuth.restoreSession();
+        if (StudeCoAuth.isLoggedIn && StudeCoAuth.isLoggedIn()) {
+          var u = StudeCoAuth.getCurrentUser();
+          if (u && u.is_suspended) return;
+          var authUser = null;
+          try {
+            var c = StudeCoAuth.getClient && StudeCoAuth.getClient();
+            if (c) {
+              var sess = await c.auth.getSession();
+              authUser = sess && sess.data && sess.data.session && sess.data.session.user;
+            }
+          } catch (e2) {}
+          if (StudeCoAuth.needsEmailVerification && StudeCoAuth.needsEmailVerification(u, authUser)) {
+            location.replace('verify-email.html');
+            return;
+          }
+          location.replace('dashboard');
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script>
+    const err = document.getElementById('errorMsg');
+    const info = document.getElementById('infoMsg');
+    function showErr(m) { err.textContent = m; err.style.display = 'block'; info.style.display = 'none'; }
+    function showInfo(m) { info.textContent = m; info.style.display = 'block'; err.style.display = 'none'; }
+
+    const cfg = window.StudeCoConfig || {};
+    const instSelect = document.getElementById('institution');
+    const levelEl = document.getElementById('educationLevel');
+    let dbInstitutions = null;
+
+    async function loadInstitutionsFromDb() {
+      try {
+        if (!StudeCoAuth.hasRealKeys() || !window.supabase) return null;
+        const c = StudeCoAuth.getClient();
+        if (!c) return null;
+        const { data } = await c.from('institutions').select('id, name, type, is_active').eq('is_active', true).order('name');
+        return data || null;
+      } catch (e) { return null; }
+    }
+
+    function fillInstitutions(level) {
+      instSelect.innerHTML = '<option value="">Select…</option>';
+      const list = dbInstitutions || Object.keys(cfg.INSTITUTIONS || {}).map(id => ({
+        id, name: cfg.INSTITUTIONS[id],
+        type: id.indexOf('sec') === 0 || id === 'other_sec' ? 'secondary' : 'university'
+      }));
+      const filtered = list.filter(i => {
+        if (!level) return true;
+        if (level === 'university') return i.type === 'university' || i.id === 'other_uni' || i.id === 'other';
+        return i.type === 'secondary' || i.id === 'other_sec' || i.id === 'other';
+      });
+      // Always ensure other option
+      const hasOther = filtered.some(i => i.id === 'other_uni' || i.id === 'other_sec' || i.id === 'other');
+      filtered.forEach(i => {
+        if (i.id === 'sec_demo') return;
+        const opt = document.createElement('option');
+        opt.value = i.id;
+        opt.textContent = i.name;
+        instSelect.appendChild(opt);
+      });
+      if (!hasOther) {
+        const opt = document.createElement('option');
+        opt.value = level === 'secondary' ? 'other_sec' : 'other_uni';
+        opt.textContent = level === 'secondary' ? 'Other secondary school (request verification)' : 'Other university (request verification)';
+        instSelect.appendChild(opt);
+      }
+      document.getElementById('instHint').textContent =
+        (level === 'university' || level === 'secondary')
+          ? 'If your school is not listed, choose “Other” and request verification after signup.'
+          : '';
+    }
+
+    levelEl.addEventListener('change', () => fillInstitutions(levelEl.value));
+    instSelect.addEventListener('change', () => {
+      const id = instSelect.value;
+      const tokens = (cfg.INSTITUTION_EMAIL_TOKENS || {})[id];
+      document.getElementById('emailHint').textContent = tokens && tokens.length
+        ? 'Prefer your official school email (should contain: ' + tokens.join(', ') + ').'
+        : '';
+    });
+
+    (async function init() {
+      dbInstitutions = await loadInstitutionsFromDb();
+      fillInstitutions(levelEl.value);
+    })();
+
+    document.getElementById('signupForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('submitBtn');
+      btn.disabled = true; btn.textContent = 'Creating account…';
+      try {
+        const educationLevel = levelEl.value;
+        const institution = instSelect.value;
+        const email = document.getElementById('email').value.trim();
+        const v = StudeCoAuth.validateUniversityEmail(email, institution);
+        if (!v.ok) { showErr(v.message); return; }
+        const result = await StudeCoAuth.signUp({
+          fullName: document.getElementById('fullName').value.trim(),
+          email,
+          password: document.getElementById('password').value,
+          educationLevel,
+          institution,
+          country: document.getElementById('country').value,
+          programme: document.getElementById('programme').value.trim()
+        });
+        if (result.success) {
+          if (result.needsVerification) {
+            location.href = 'verify-email.html';
+          } else {
+            location.href = 'dashboard';
+          }
+        } else if (result.needsVerification) {
+          showInfo(result.message || 'Check your email for a verification code.');
+          setTimeout(() => { location.href = 'verify-email.html'; }, 1200);
+        } else {
+          showErr(result.message || 'Signup failed');
+        }
+      } catch (ex) { showErr(ex.message); }
+      finally { btn.disabled = false; btn.textContent = 'Create account'; }
+    });
+
+    document.getElementById('googleBtn').addEventListener('click', async () => {
+      const result = await StudeCoAuth.signInWithGoogle();
+      if (!result.success) showErr(result.message);
+    });
+  </script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () {});
+      });
+    }
+  </script>
+</body>
+</html>
