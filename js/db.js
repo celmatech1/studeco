@@ -116,8 +116,23 @@ const StudeCoDB = (function () {
 
 
 
+  function normalizeEducationLevel(raw) {
+    if (!raw) return null;
+    const s = String(raw).trim().toLowerCase();
+    if (!s || s === 'all' || s === 'both') return null;
+    if (s.startsWith('second') || s === 'sec' || s.startsWith('high') || s === 'msce' || s === 'jce') return 'secondary';
+    if (s.startsWith('univ') || s === 'uni' || s === 'college' || s === 'tertiary') return 'university';
+    return null;
+  }
+
+  function viewerEducationLevel() {
+    const u = user();
+    return normalizeEducationLevel(u && (u.educationLevel || u.education_level));
+  }
+
   function eduFilter(q, level) {
-    if (level) q = q.eq('education_level', level);
+    const norm = normalizeEducationLevel(level);
+    if (norm) q = q.eq('education_level', norm);
     return q;
   }
 
@@ -467,6 +482,28 @@ const StudeCoDB = (function () {
       if (!level) return true;
       return normalizeEducationLevel(p.education_level) === level;
     });
+  }
+
+  async function getPublicProfile(userId) {
+    const c = client();
+    const u = user();
+    if (!c || !userId) return null;
+    const isSelf = !!(u && u.id === userId);
+    let { data, error } = await c.from('profiles')
+      .select('id, full_name, avatar_url, bio, institution, programme, education_level, is_public, is_verified, email_verified, institution_verified, is_online, last_seen, last_seen_at')
+      .eq('id', userId)
+      .maybeSingle();
+    if (error) {
+      const fb = await c.from('profiles')
+        .select('id, full_name, avatar_url, bio, institution, programme, education_level, is_public, is_verified, email_verified')
+        .eq('id', userId)
+        .maybeSingle();
+      if (fb.error || !fb.data) return null;
+      data = fb.data;
+    }
+    if (!data) return null;
+    if (!isSelf && (data.is_public === false || data.is_profile_private === true)) return null;
+    return data;
   }
 
   // ---------- GROUPS ----------

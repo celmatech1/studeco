@@ -9,7 +9,7 @@
     <priority>1.0</priority>
     <xhtml:link rel="alternate" hreflang="en-MW" href="https://studeco.space/" />
     <image:image>
-      <image:loc>https://studeco.space/assets/logo.png</image:loc>
+      <image:loc>https://studeco.space/assets/og-card.jpg</image:loc>
       <image:title>Stude-Co digital campus Malawi</image:title>
     </image:image>
   </url>
@@ -18,6 +18,30 @@
     <lastmod>2026-12-29</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.95</priority>
+  </url>
+  <url>
+    <loc>https://studeco.space/msce-notes</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://studeco.space/malawi-universities</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://studeco.space/student-marketplace</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://studeco.space/ai-study-tutor</loc>
+    <lastmod>2026-12-29</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
   </url>
   <url>
     <loc>https://studeco.space/about</loc>

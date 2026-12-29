@@ -32,7 +32,11 @@
     { "source": "/privacy", "destination": "/privacy.html" },
     { "source": "/guidelines", "destination": "/guidelines.html" },
     { "source": "/verify-email", "destination": "/verify-email.html" },
-    { "source": "/reset-password", "destination": "/reset-password.html" }
+    { "source": "/reset-password", "destination": "/reset-password.html" },
+    { "source": "/msce-notes", "destination": "/msce-notes.html" },
+    { "source": "/malawi-universities", "destination": "/malawi-universities.html" },
+    { "source": "/student-marketplace", "destination": "/student-marketplace.html" },
+    { "source": "/ai-study-tutor", "destination": "/ai-study-tutor.html" }
   ],
   "headers": [
     {

@@ -10,6 +10,14 @@ Allow: /privacy
 Allow: /privacy.html
 Allow: /download
 Allow: /download.html
+Allow: /msce-notes
+Allow: /msce-notes.html
+Allow: /malawi-universities
+Allow: /malawi-universities.html
+Allow: /student-marketplace
+Allow: /student-marketplace.html
+Allow: /ai-study-tutor
+Allow: /ai-study-tutor.html
 Allow: /signup
 Allow: /signup.html
 Allow: /login
