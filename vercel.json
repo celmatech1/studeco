@@ -6,7 +6,12 @@
     { "source": "/p/:path*", "destination": "/post.html" },
     { "source": "/group", "destination": "/communities.html" },
     { "source": "/group/:path*", "destination": "/communities.html" },
+    { "source": "/user", "destination": "/profile.html" },
     { "source": "/user/:path*", "destination": "/profile.html" },
+    { "source": "/profile", "destination": "/profile.html" },
+    { "source": "/profile/:path*", "destination": "/profile.html" },
+    { "source": "/chat", "destination": "/messages.html" },
+    { "source": "/chat/:path*", "destination": "/messages.html" },
     { "source": "/communities", "destination": "/communities.html" },
     { "source": "/messages", "destination": "/messages.html" },
     { "source": "/study", "destination": "/study.html" },
@@ -14,10 +19,34 @@
     { "source": "/planner", "destination": "/planner.html" },
     { "source": "/marketplace", "destination": "/marketplace.html" },
     { "source": "/opportunities", "destination": "/opportunities.html" },
-    { "source": "/profile", "destination": "/profile.html" },
+    { "source": "/notifications", "destination": "/dashboard.html" },
+    { "source": "/saved", "destination": "/profile.html" },
+    { "source": "/settings", "destination": "/profile.html" },
     { "source": "/dashboard", "destination": "/dashboard.html" },
     { "source": "/download", "destination": "/download.html" },
     { "source": "/login", "destination": "/login.html" },
-    { "source": "/signup", "destination": "/signup.html" }
+    { "source": "/signup", "destination": "/signup.html" },
+    { "source": "/admin", "destination": "/admin.html" },
+    { "source": "/about", "destination": "/about.html" },
+    { "source": "/terms", "destination": "/terms.html" },
+    { "source": "/privacy", "destination": "/privacy.html" },
+    { "source": "/guidelines", "destination": "/guidelines.html" },
+    { "source": "/verify-email", "destination": "/verify-email.html" },
+    { "source": "/reset-password", "destination": "/reset-password.html" }
+  ],
+  "headers": [
+    {
+      "source": "/.well-known/assetlinks.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
+      ]
+    }
   ]
 }

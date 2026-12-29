@@ -10,7 +10,7 @@
   <base href="/">
   <link rel="icon" href="assets/logo-sm.png" type="image/png">
   <link rel="stylesheet" href="css/styles.css">
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <!--
     GitHub Pages: unknown paths land here.
     Deep links from the Android app (/post/{id}, /group/{id}, /user/{id}) are rewritten
@@ -22,9 +22,11 @@
       var path = (location.pathname || "").replace(/\/+$/, "") || "/";
       var parts = path.split("/").filter(Boolean);
       var known = {
-        post: 1, p: 1, group: 1, communities: 1, messages: 1, study: 1, ai: 1,
+        post: 1, p: 1, group: 1, chat: 1, communities: 1, messages: 1, study: 1, ai: 1,
         planner: 1, marketplace: 1, opportunities: 1, profile: 1, user: 1,
-        dashboard: 1, home: 1, download: 1, login: 1, signup: 1, about: 1
+        notifications: 1, saved: 1, settings: 1,
+        dashboard: 1, home: 1, download: 1, login: 1, signup: 1, about: 1,
+        terms: 1, privacy: 1, guidelines: 1, admin: 1
       };
       var i = 0;
       if (parts.length >= 2 && !known[parts[0]] && known[parts[1]]) i = 1;
@@ -35,37 +37,49 @@
       var h = location.hash || "";
       function go(url) { location.replace(url); }
 
-      if ((head === "post" || head === "p") && id && id.length >= 8) {
+      if ((head === "post" || head === "p") && id && id.length >= 4) {
         try { sessionStorage.setItem("studeco_pending_post_id", id); } catch (e) {}
         go("/post.html?id=" + encodeURIComponent(id) + (q ? "&" + q.replace(/^\?/, "") : "") + h);
         return;
       }
       if (head === "group" && id) {
-        go("/communities.html#group:" + encodeURIComponent(id));
+        go("/communities.html#group:" + encodeURIComponent(id) + q);
         return;
       }
-      if ((head === "user" || head === "profile") && id && id.length >= 8 && id.indexOf(".") < 0) {
+      if (head === "chat" && id) {
+        go("/messages.html#conv:" + encodeURIComponent(id));
+        return;
+      }
+      if ((head === "user" || head === "profile") && id && id.length >= 4 && id.indexOf(".") < 0) {
         go("/profile.html?user=" + encodeURIComponent(id));
         return;
       }
       var map = {
         communities: "/communities.html",
         messages: "/messages.html",
+        chat: "/messages.html",
         study: "/study.html",
         ai: "/ai.html",
         planner: "/planner.html",
         marketplace: "/marketplace.html",
         opportunities: "/opportunities.html",
         profile: "/profile.html",
+        saved: "/profile.html#saved",
+        settings: "/profile.html#settings",
+        notifications: "/dashboard.html",
         dashboard: "/dashboard.html",
         home: "/dashboard.html",
         download: "/download.html",
         login: "/login.html",
         signup: "/signup.html",
-        about: "/about.html"
+        about: "/about.html",
+        terms: "/terms.html",
+        privacy: "/privacy.html",
+        guidelines: "/guidelines.html",
+        admin: "/admin.html"
       };
       if (map[head]) {
-        go(map[head] + q + h);
+        go(map[head] + q + (map[head].indexOf("#") >= 0 ? "" : h));
         return;
       }
     } catch (e) {}
@@ -85,7 +99,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: Inter, system-ui, -apple-system, sans-serif;
+      font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
       background: var(--nf-bg);
       color: var(--nf-text);
       line-height: 1.5;

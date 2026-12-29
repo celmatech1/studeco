@@ -379,7 +379,8 @@ const StudeCoDB = (function () {
       const { data: mem } = await c.from('group_members').select('role').eq('group_id', gid).eq('user_id', u.id).maybeSingle();
       if (mem && (mem.role === 'admin' || mem.role === 'moderator')) allowed = true;
     }
-    if (!allowed && u.role === 'platform_admin') allowed = true;
+    const roleLower = String(u.role || '').toLowerCase();
+    if (!allowed && (roleLower === 'admin' || roleLower === 'superadmin' || roleLower === 'platform_admin')) allowed = true;
     if (!allowed) throw new Error('Not allowed to remove this post');
     const { error } = await c.from('posts').update({ is_deleted: true }).eq('id', postId);
     if (error) {
@@ -431,24 +432,19 @@ const StudeCoDB = (function () {
     if (!c || !query) return [];
     // ALWAYS scope to the viewer's education track (secondary vs university never mixed)
     const level = normalizeEducationLevel(educationLevel) || viewerEducationLevel();
-    let q = c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, is_profile_private, last_seen, last_seen_at, is_online, is_verified, email_verified, institution_verified')
+    let q = c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online, is_verified, email_verified, institution_verified')
       .eq('is_public', true).ilike('full_name', `%${query}%`).limit(40);
     if (level) q = q.eq('education_level', level);
     const { data, error } = await q;
     let rows = data || [];
-    if (error && /is_profile_private|column/i.test(error.message || '')) {
-      const fallback = await c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online, is_verified, email_verified')
+    if (error) {
+      const fallback = await c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, is_verified, email_verified')
         .eq('is_public', true).ilike('full_name', `%${query}%`).limit(40);
       rows = fallback.data || [];
-      if (level) {
-        const fb2 = await c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online, is_verified, email_verified')
-          .eq('is_public', true).eq('education_level', level).ilike('full_name', `%${query}%`).limit(40);
-        rows = fb2.data || rows;
-      }
     }
     // Client-side hard filter so tracks never mix even if a row slips through
     return (rows || []).filter(function (p) {
-      if (!p || p.is_public === false) return false;
+      if (!p || p.is_public === false || p.is_profile_private === true) return false;
       if (!level) return true;
       return normalizeEducationLevel(p.education_level) === level;
     }).slice(0, 20);
@@ -474,6 +470,16 @@ const StudeCoDB = (function () {
   }
 
   // ---------- GROUPS ----------
+  function normalizeGroup(g) {
+    if (!g || typeof g !== 'object') return g;
+    const img = g.cover_url || g.icon_url || g.avatar_url || null;
+    return Object.assign({}, g, {
+      avatar_url: g.avatar_url || img,
+      cover_url: g.cover_url || img,
+      icon_url: g.icon_url || img
+    });
+  }
+
   async function getGroups({ educationLevel } = {}) {
     const c = client(); const u = user();
     if (!c) return [];
@@ -481,14 +487,14 @@ const StudeCoDB = (function () {
     const level = educationLevel || u?.educationLevel;
     if (level) q = q.eq('education_level', level);
     const { data } = await q;
-    return data || [];
+    return (data || []).map(normalizeGroup);
   }
 
   async function getGroup(id) {
     const c = client();
     if (!c) return null;
     const { data } = await c.from('groups').select(`*, creator:profiles!created_by (full_name, avatar_url)`).eq('id', id).single();
-    return data;
+    return normalizeGroup(data);
   }
 
   async function getGroupMembers(groupId) {
@@ -620,7 +626,7 @@ const StudeCoDB = (function () {
     const c = client(); const u = user();
     if (!c || !u) return [];
     const { data } = await c.from('group_members').select(`role, group:groups(*)`).eq('user_id', u.id);
-    return (data || []).map(r => ({ ...r.group, myRole: r.role }));
+    return (data || []).filter(r => r && r.group).map(r => Object.assign(normalizeGroup(r.group), { myRole: r.role }));
   }
 
   async function isGroupMember(groupId) {
@@ -783,15 +789,25 @@ const StudeCoDB = (function () {
     const c = client(); const u = user();
     if (!c || !u) throw new Error('Not authenticated');
     if (!otherId || otherId === u.id) throw new Error('Invalid user');
-    const existing = await getFriendshipStatus(otherId);
-    if (existing) {
-      for (const table of CONN_TABLES) {
-        const { error } = await c.from(table).update({ status: 'blocked' }).eq('id', existing.id);
-        if (!error) return true;
+    // Primary: dedicated user_blocks table (matches Android BlockUserDto)
+    try {
+      await c.from('user_blocks').upsert(
+        { blocker_id: u.id, blocked_id: otherId },
+        { onConflict: 'blocker_id,blocked_id' }
+      );
+    } catch (e) {}
+    // Mirror into connection tables for backward compatibility
+    try {
+      const existing = await getFriendshipStatus(otherId);
+      if (existing) {
+        for (const table of CONN_TABLES) {
+          const { error } = await c.from(table).update({ status: 'blocked' }).eq('id', existing.id);
+          if (!error) break;
+        }
+      } else {
+        await insertConnection({ requester_id: u.id, addressee_id: otherId, status: 'blocked' });
       }
-    } else {
-      await insertConnection({ requester_id: u.id, addressee_id: otherId, status: 'blocked' });
-    }
+    } catch (e2) {}
     return true;
   }
 
@@ -803,6 +819,14 @@ const StudeCoDB = (function () {
       const { data, error } = await c.rpc('users_blocked', { a: u.id, b: otherId });
       if (!error && typeof data === 'boolean') return data;
     } catch (e) {}
+    // Check Android user_blocks table first
+    try {
+      const { data: ub } = await c.from('user_blocks')
+        .select('blocker_id')
+        .or(`and(blocker_id.eq.${u.id},blocked_id.eq.${otherId}),and(blocker_id.eq.${otherId},blocked_id.eq.${u.id})`)
+        .limit(1);
+      if (Array.isArray(ub) && ub.length > 0) return true;
+    } catch (e2) {}
     // Fallback without RPC
     const st = await getFriendshipStatus(otherId);
     return !!(st && st.status === 'blocked');
@@ -811,13 +835,62 @@ const StudeCoDB = (function () {
   async function unblockUser(otherId) {
     const c = client(); const u = user();
     if (!c || !u) throw new Error('Not authenticated');
-    const existing = await getFriendshipStatus(otherId);
-    if (!existing || existing.status !== 'blocked') return true;
-    for (const table of CONN_TABLES) {
-      const { error } = await c.from(table).delete().eq('id', existing.id);
-      if (!error) return true;
-    }
+    try {
+      await c.from('user_blocks').delete().eq('blocker_id', u.id).eq('blocked_id', otherId);
+    } catch (e) {}
+    try {
+      const existing = await getFriendshipStatus(otherId);
+      if (existing && existing.status === 'blocked') {
+        for (const table of CONN_TABLES) {
+          const { error } = await c.from(table).delete().eq('id', existing.id);
+          if (!error) break;
+        }
+      }
+    } catch (e2) {}
     return true;
+  }
+
+  async function getBlockedUsers() {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    const seen = new Set();
+    const out = [];
+    // Primary: user_blocks table (matches Android)
+    try {
+      const { data, error } = await c.from('user_blocks')
+        .select('blocked_id, created_at, blocked:profiles!blocked_id (id, full_name, avatar_url, institution)')
+        .eq('blocker_id', u.id)
+        .order('created_at', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        data.forEach(row => {
+          const bid = row.blocked_id || (row.blocked && row.blocked.id);
+          if (bid && !seen.has(bid)) {
+            seen.add(bid);
+            out.push({ id: bid, created_at: row.created_at, profile: row.blocked || { id: bid, full_name: 'Student' } });
+          }
+        });
+      }
+    } catch (e) {}
+    // Fallback: connection rows marked blocked
+    for (const table of CONN_TABLES) {
+      try {
+        const { data, error } = await c.from(table)
+          .select('addressee_id, created_at, other:profiles!addressee_id (id, full_name, avatar_url, institution)')
+          .eq('requester_id', u.id)
+          .eq('status', 'blocked');
+        if (!error && Array.isArray(data)) {
+          data.forEach(row => {
+            const bid = row.addressee_id || (row.other && row.other.id);
+            if (bid && !seen.has(bid)) {
+              seen.add(bid);
+              out.push({ id: bid, created_at: row.created_at, profile: row.other || { id: bid, full_name: 'Student' } });
+            }
+          });
+          break;
+        }
+      } catch (e2) {}
+    }
+    return out;
   }
 
   // ---------- NOTIFICATIONS ----------
@@ -848,7 +921,7 @@ const StudeCoDB = (function () {
       console.warn('createNotification failed', error.message || error);
       return null;
     }
-    // Best-effort Web Push to recipient (works when their browser is closed)
+    // Best-effort push + Android FCM emit via control plane
     try {
       if (userId && userId !== u.id) {
         dispatchWebPush({
@@ -863,10 +936,11 @@ const StudeCoDB = (function () {
     return data;
   }
 
-  /** Fire-and-forget push via Express backend (requires VAPID + web-push). */
+  /** Fire-and-forget push & cross-platform emit via control plane backend. */
   function dispatchWebPush({ userId, title, body, url, tag }) {
     try {
-      const base = (cfg.API_BASE_URL || '').replace(/\/$/, '');
+      const conf = cfg();
+      const base = String(conf.API_BASE_URL || '').replace(/\/$/, '');
       if (!base || base.indexOf('YOUR_BACKEND') >= 0) return;
       const run = async () => {
         const c = client();
@@ -874,14 +948,28 @@ const StudeCoDB = (function () {
         const { data: sess } = await c.auth.getSession();
         const token = sess && sess.session && sess.session.access_token;
         if (!token) return;
-        await fetch(base + '/push/notify', {
+        const headers = {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + token
+        };
+        // Emit via Android/control-plane endpoint
+        fetch(base + '/notifications/emit', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: 'Bearer ' + token
-          },
+          headers,
+          body: JSON.stringify({
+            recipientId: userId,
+            type: tag || 'general',
+            title: title || 'Stude-Co',
+            body: body || '',
+            link: url || 'dashboard.html'
+          })
+        }).catch(function () {});
+        // Also attempt web-push endpoint if configured on backend
+        fetch(base + '/push/notify', {
+          method: 'POST',
+          headers,
           body: JSON.stringify({ userId, title, body, url, tag })
-        });
+        }).catch(function () {});
       };
       run().catch(function () {});
     } catch (e) {}
@@ -1168,18 +1256,32 @@ const StudeCoDB = (function () {
   }
 
   // ---------- MARKETPLACE ----------
-  async function getListings({ visibility } = {}) {
+  async function getListings({ visibility, status = 'available', category = null, search = null } = {}) {
     const c = client(); const u = user();
     if (!c) return [];
     let q = c.from('marketplace_listings')
       .select(`*, seller:profiles!seller_id (id, full_name, avatar_url, institution)`)
-      .eq('status', 'available').order('created_at', { ascending: false });
+      .order('created_at', { ascending: false });
+    if (status && status !== 'all') q = q.eq('status', status);
+    if (category && category !== 'all') q = q.eq('category', category);
+    if (search && String(search).trim()) {
+      const s = String(search).trim().replace(/[,()]/g, ' ');
+      q = q.or(`title.ilike.%${s}%,description.ilike.%${s}%`);
+    }
     if (u?.educationLevel) q = q.or(`education_level.eq.${u.educationLevel},education_level.is.null`);
     if (visibility === 'institution' && u?.institution) {
       q = q.or(`visibility.eq.public,and(visibility.eq.institution,institution.eq.${u.institution})`);
     }
     const { data } = await q;
     return data || [];
+  }
+
+  async function uploadListingImage(file) {
+    await assertUploadAllowed('post');
+    requireActive();
+    if (!file || !file.type.startsWith('image/')) throw new Error('Only image files are allowed');
+    if (file.size > 10 * 1024 * 1024) throw new Error('Image must be under 10 MB');
+    return uploadFileToCloud(file, { folder: 'marketplace-images', contentType: file.type });
   }
 
   async function createListing(listing) {
@@ -1191,7 +1293,7 @@ const StudeCoDB = (function () {
     if (!(await isFeatureEnabled('allow_create_listing', true))) {
       throw new Error('Creating listings is temporarily disabled by the platform admin');
     }
-    const { data, error } = await c.from('marketplace_listings').insert({
+    const row = {
       seller_id: u.id,
       title: listing.title,
       description: listing.description,
@@ -1202,8 +1304,11 @@ const StudeCoDB = (function () {
       institution: u.institution,
       education_level: u.educationLevel,
       visibility: listing.visibility || 'institution',
-      programme: listing.programme || u.programme || null
-    }).select().single();
+      programme: listing.programme || u.programme || null,
+      status: 'available'
+    };
+    if (listing.image_url) row.image_url = listing.image_url;
+    const { data, error } = await c.from('marketplace_listings').insert(row).select().single();
     if (error) throw error;
     return data;
   }
@@ -1217,7 +1322,7 @@ const StudeCoDB = (function () {
   }
 
   // ---------- RESOURCES ----------
-  async function getResources({ groupId = null, subject = null, search = null } = {}) {
+  async function getResources({ groupId = null, subject = null, search = null, resourceType = null } = {}) {
     const c = client(); const u = user();
     if (!c) return [];
     let q = c.from('resources')
@@ -1226,8 +1331,20 @@ const StudeCoDB = (function () {
     if (groupId) q = q.eq('group_id', groupId);
     else if (u?.educationLevel) q = q.or(`education_level.eq.${u.educationLevel},education_level.is.null,visibility.eq.public`);
     if (subject) q = q.ilike('subject', `%${subject}%`);
+    if (resourceType && resourceType !== 'all') q = q.eq('resource_type', resourceType);
     if (search) q = q.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
-    const { data, error } = await q;
+    let { data, error } = await q;
+    if (error && resourceType && resourceType !== 'all') {
+      // Fallback if resource_type column isn't present in an older deployment
+      let q2 = c.from('resources')
+        .select(`*, uploader:profiles!uploader_id (full_name, avatar_url)`)
+        .order('created_at', { ascending: false }).limit(80);
+      if (groupId) q2 = q2.eq('group_id', groupId);
+      if (search) q2 = q2.or(`title.ilike.%${search}%,description.ilike.%${search}%`);
+      const res2 = await q2;
+      data = (res2.data || []).filter(r => !r.resource_type || String(r.resource_type).toLowerCase() === String(resourceType).toLowerCase());
+      error = res2.error;
+    }
     if (error) { console.error(error); return []; }
     return data || [];
   }
@@ -1303,14 +1420,21 @@ const StudeCoDB = (function () {
   }
 
   // ---------- TASKS ----------
+  function normalizeTaskPriority(p) {
+    const s = String(p || 'medium').toLowerCase();
+    if (s === 'normal') return 'medium';
+    if (s === 'high' || s === 'low' || s === 'medium') return s;
+    return 'medium';
+  }
+
   async function getTasks() {
     const c = client(); const u = user();
     if (!c || !u) return [];
     const { data } = await c.from('tasks').select('*').eq('user_id', u.id).order('due_date', { ascending: true });
-    return data || [];
+    return (data || []).map(t => Object.assign({}, t, { priority: normalizeTaskPriority(t.priority) }));
   }
 
-  async function createTask(title, dueDate, priority = 'normal', notes = '', category = 'general') {
+  async function createTask(title, dueDate, priority = 'medium', notes = '', category = 'general') {
     const c = client();
     const u = requireActive();
     if (!c) throw new Error('Not authenticated');
@@ -1319,13 +1443,13 @@ const StudeCoDB = (function () {
       user_id: u.id,
       title: String(title).trim(),
       due_date: dueDate || null,
-      priority: priority || 'normal'
+      priority: normalizeTaskPriority(priority)
     };
     if (notes) row.notes = notes;
     if (category) row.category = category;
     const { data, error } = await c.from('tasks').insert(row).select().single();
     if (error) throw error;
-    return data;
+    return Object.assign({}, data, { priority: normalizeTaskPriority(data.priority) });
   }
 
   async function toggleTask(id, completed) {
@@ -1352,7 +1476,57 @@ const StudeCoDB = (function () {
     if (u?.educationLevel) q = q.or(`education_level.eq.${u.educationLevel},education_level.is.null,visibility.eq.public`);
     if (category) q = q.eq('category', category);
     const { data } = await q;
-    return data || [];
+    return (data || [])
+      .filter(o => o && o.is_active !== false)
+      .map(o => Object.assign({}, o, {
+        link: o.link || o.application_url || null,
+        category: o.category || o.type || 'other'
+      }));
+  }
+
+  // ---------- PROMOTED BANNERS (synced with Android) ----------
+  async function getPromotedBanners(placement = null, educationLevel = null) {
+    const c = client(); const u = user();
+    if (!c) return [];
+    try {
+      const { data, error } = await c.from('promoted_banners')
+        .select('*')
+        .eq('is_active', true)
+        .order('priority', { ascending: true })
+        .order('created_at', { ascending: false });
+      if (error || !Array.isArray(data)) return [];
+      const level = normalizeEducationLevel(educationLevel || (u && u.educationLevel));
+      return data.filter(b => {
+        if (!b || b.is_active === false) return false;
+        if (placement && b.target_placement && b.target_placement !== 'all' && b.target_placement !== placement) return false;
+        const target = b.target_education_level ? String(b.target_education_level).toLowerCase() : 'all';
+        if (target && target !== 'all' && level && normalizeEducationLevel(target) !== level) return false;
+        return true;
+      });
+    } catch (e) {
+      return [];
+    }
+  }
+
+  // ---------- AI QUOTA (synced with control plane /api/ai/quota) ----------
+  async function getAiQuota() {
+    const c = client();
+    const conf = cfg();
+    const base = String(conf.API_BASE_URL || '').replace(/\/$/, '');
+    if (!c || !base || base.indexOf('YOUR_BACKEND') >= 0) return null;
+    try {
+      const { data: sess } = await c.auth.getSession();
+      const token = sess && sess.session && sess.session.access_token;
+      if (!token) return null;
+      const res = await fetch(base + '/ai/quota', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (e) {
+      return null;
+    }
   }
 
   async function toggleSaveOpportunity(opportunityId) {
@@ -1521,15 +1695,67 @@ const StudeCoDB = (function () {
     return true;
   }
 
-  async function requestProfileChange(field, newValue) {
+  async function requestProfileChange(fieldOrPayload, newValue, extraReason) {
     const c = client(); const u = user();
     if (!c || !u) throw new Error('Not authenticated');
-    const oldVal = u[field] || u.educationLevel || u.institution || '';
-    const { error } = await c.from('profile_change_requests').insert({
-      user_id: u.id, field, old_value: String(oldVal), new_value: String(newValue)
-    });
+    let payload;
+    if (fieldOrPayload && typeof fieldOrPayload === 'object') {
+      payload = {
+        user_id: u.id,
+        request_type: fieldOrPayload.request_type || 'institution_change',
+        current_institution: fieldOrPayload.current_institution || u.institution || null,
+        current_education_level: fieldOrPayload.current_education_level || u.educationLevel || null,
+        requested_institution: fieldOrPayload.requested_institution || null,
+        requested_education_level: fieldOrPayload.requested_education_level || null,
+        requested_domain_code: fieldOrPayload.requested_domain_code || null,
+        reason: fieldOrPayload.reason || '',
+        status: 'pending'
+      };
+    } else {
+      const f = String(fieldOrPayload || 'institution');
+      const val = String(newValue || '').trim();
+      const isLevel = f === 'education_level' || f === 'educationLevel';
+      payload = {
+        user_id: u.id,
+        request_type: isLevel ? 'education_level_change' : 'institution_change',
+        current_institution: u.institution || null,
+        current_education_level: u.educationLevel || null,
+        requested_institution: isLevel ? null : val,
+        requested_education_level: isLevel ? val : null,
+        requested_domain_code: null,
+        reason: extraReason || ('Requested via web: ' + f + ' → ' + val),
+        status: 'pending'
+      };
+    }
+    let { error } = await c.from('profile_change_requests').insert(payload);
+    if (error && /request_type|requested_institution|column/i.test(error.message || '')) {
+      // Fallback to legacy schema (field, old_value, new_value)
+      const field = typeof fieldOrPayload === 'string'
+        ? fieldOrPayload
+        : (payload.requested_education_level ? 'education_level' : 'institution');
+      const val = typeof fieldOrPayload === 'string'
+        ? String(newValue || '').trim()
+        : (payload.requested_education_level || payload.requested_institution || '');
+      const oldVal = u[field] || u.educationLevel || u.institution || '';
+      const res2 = await c.from('profile_change_requests').insert({
+        user_id: u.id, field, old_value: String(oldVal), new_value: String(val), status: 'pending'
+      });
+      error = res2.error;
+    }
     if (error) throw error;
     return true;
+  }
+
+  async function getMyChangeRequests() {
+    const c = client(); const u = user();
+    if (!c || !u) return [];
+    const { data, error } = await c.from('profile_change_requests')
+      .select('*')
+      .eq('user_id', u.id)
+      .order('created_at', { ascending: false })
+      .limit(20);
+    if (error) return [];
+    return data || [];
   }
 
   // ---------- SINGLE POST (shared link preview) ----------
@@ -1706,7 +1932,7 @@ const StudeCoDB = (function () {
   }
 
   return {
-    submitReport, getFeatureFlags, isFeatureEnabled, assertUploadAllowed, deletePost, adminDeletePost, deleteComment, requestProfileChange, markNotificationRead,
+    submitReport, getFeatureFlags, isFeatureEnabled, assertUploadAllowed, deletePost, adminDeletePost, deleteComment, requestProfileChange, getMyChangeRequests, markNotificationRead,
     normalizeEducationLevel, viewerEducationLevel, getPosts, getPostById, createPost, toggleLike, hasLiked, getMyReactionMap, addComment, getComments,
     toggleBookmark, getMyBookmarks, isBookmarked, getBookmarkMap, sharePost,
     updatePost, softDeletePost, uploadPostImage, uploadFileToCloud,
@@ -1716,15 +1942,16 @@ const StudeCoDB = (function () {
     uploadGroupAvatar, inviteFriendsToGroup, getMyGroupInvitations, respondGroupInvitation,
     setMemberRole, updateGroupInfo,
     getGroupPolls, createGroupPoll, voteGroupPoll,
-    sendFriendRequest, respondFriendRequest, getFriendRequests, getFriends, getFriendshipStatus, blockUser, unblockUser, isBlockedEitherWay,
+    sendFriendRequest, respondFriendRequest, getFriendRequests, getFriends, getFriendshipStatus, blockUser, unblockUser, isBlockedEitherWay, getBlockedUsers,
     createNotification, getNotifications, markNotificationsRead, unreadNotificationCount, unreadMessageCount,
     sendAdminMessage, getMyAdminMessages, getInstitutionsList,
     getMyConversations, getMessages, sendMessage, editMessage, deleteMessage, markConversationRead,
     uploadMessageAttachment, startDirectConversation,
-    getListings, createListing, updateListingStatus,
+    getListings, createListing, uploadListingImage, updateListingStatus,
     getResources, createResource, uploadResourceFile, toggleResourceBookmark, deleteResource,
-    getTasks, createTask, toggleTask, deleteTask,
-    getOpportunities, createOpportunity, toggleSaveOpportunity, getSavedOpportunityIds
+    getTasks, createTask, toggleTask, deleteTask, normalizeTaskPriority,
+    getOpportunities, createOpportunity, toggleSaveOpportunity, getSavedOpportunityIds,
+    getPromotedBanners, getAiQuota
   };
 })();
 window.StudeCoDB = StudeCoDB;

@@ -332,6 +332,19 @@ const StudeCoAuth = (function () {
     return allowed;
   }
 
+  async function updateProfileRow(c, userId, payload) {
+    const clean = { ...payload };
+    let { error } = await c.from('profiles').update(clean).eq('id', userId);
+    if (error && (error.code === '42703' || /is_profile_private|show_email_on_profile|column/i.test(error.message || ''))) {
+      const retry = { ...clean };
+      delete retry.is_profile_private;
+      delete retry.show_email_on_profile;
+      const res = await c.from('profiles').update(retry).eq('id', userId);
+      error = res.error;
+    }
+    return { error };
+  }
+
   async function signUp(formData) {
     const c = getClient();
     if (!c) return { success: false, message: 'Configure Supabase keys in js/config.js' };
@@ -520,7 +533,7 @@ const StudeCoAuth = (function () {
       programme: updates.programme || '',
       age: updates.age
     });
-    const { error } = await c.from('profiles').update(payload).eq('id', current.id);
+    const { error } = await updateProfileRow(c, current.id, payload);
     if (error) return { success: false, message: error.message };
     const refreshed = await fetchProfile(current.id);
     const user = mapProfile(refreshed || payload, { id: current.id, email: current.email });
@@ -534,7 +547,7 @@ const StudeCoAuth = (function () {
     if (!c || !current) return { success: false, message: 'Not authenticated' };
     if (current.is_suspended) return { success: false, message: 'Account suspended' };
     const payload = sanitizeProfileUpdates(updates);
-    const { error } = await c.from('profiles').update(payload).eq('id', current.id);
+    const { error } = await updateProfileRow(c, current.id, payload);
     if (error) return { success: false, message: error.message };
     const refreshed = await fetchProfile(current.id);
     const user = mapProfile(refreshed, current);
@@ -765,9 +778,15 @@ const StudeCoAuth = (function () {
     }
   }
 
+  function isAdmin(u) {
+    const target = u || getCurrentUser();
+    const role = String((target && target.role) || '').toLowerCase();
+    return role === 'admin' || role === 'superadmin' || role === 'platform_admin';
+  }
+
   return {
     getClient, hasRealKeys, signUp, signIn, signInWithGoogle, resetPassword, updatePassword, validateUniversityEmail,
-    completeProfile, updateProfile, uploadAvatar, signOut, getCurrentUser, isLoggedIn, hasValidSession,
+    completeProfile, updateProfile, uploadAvatar, signOut, getCurrentUser, isLoggedIn, hasValidSession, isAdmin,
     requireAuth, restoreSession, needsProfileCompletion, fetchProfile, mapProfile, sanitizeProfileUpdates,
     needsEmailVerification, requestEmailVerification, verifyEmailCode, checkEmailConfirmationStatus, emailVerificationRequired, isAuthEmailConfirmed, syncEmailVerifiedFromAuth, ensureEmailConfirmedOrRedirect, touchPresence,
     refreshProfileFromServer, subscribeOwnProfile, enforceNotSuspended, authRedirectBase

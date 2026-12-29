@@ -1,6 +1,6 @@
 /**
  * Stude-Co Platform Admin Dashboard
- * Requires profiles.role = 'platform_admin'
+ * Accepts roles synced with the control plane: admin, superadmin, platform_admin
  */
 (async function () {
   const cfg = window.StudeCoConfig || {};
@@ -25,10 +25,12 @@
       return false;
     }
     const { data: profile } = await c.from('profiles').select('role, full_name, email, is_suspended').eq('id', user.id).single();
-    if (!profile || profile.role !== 'platform_admin') {
+    const roleLower = String((profile && profile.role) || '').toLowerCase();
+    const isAdminRole = roleLower === 'admin' || roleLower === 'superadmin' || roleLower === 'platform_admin';
+    if (!profile || !isAdminRole) {
       document.getElementById('gate').style.display = 'flex';
       document.getElementById('gateErr').style.display = 'block';
-      document.getElementById('gateErr').textContent = 'This account is not a platform admin. Run: update profiles set role = \'platform_admin\' where email = \'you@email.com\';';
+      document.getElementById('gateErr').textContent = 'This account does not have admin permissions. Sign in with an admin or superadmin account (or manage via studeco-app.vercel.app).';
       return false;
     }
     if (profile.is_suspended) {
@@ -46,9 +48,23 @@
 
   async function audit(action, targetType, targetId, meta) {
     const c = client();
-    await c.from('admin_audit').insert({
-      admin_id: user.id, action, target_type: targetType, target_id: targetId, meta: meta || {}
+    // Primary: control-plane admin_audit_logs schema
+    const { error } = await c.from('admin_audit_logs').insert({
+      admin_id: user.id,
+      admin_email: user.email || null,
+      action,
+      target_type: targetType,
+      target_id: targetId != null ? String(targetId) : null,
+      details: meta || {}
     });
+    if (error) {
+      // Fallback to legacy admin_audit table
+      try {
+        await c.from('admin_audit').insert({
+          admin_id: user.id, action, target_type: targetType, target_id: targetId, meta: meta || {}
+        });
+      } catch (e2) {}
+    }
   }
 
   function toast(msg, type) {
@@ -176,7 +192,7 @@
       <td style="white-space:nowrap">
         <button class="btn btn-sm btn-outline" data-act="verify" data-id="${u.id}">${u.is_verified ? 'Unverify' : 'Verify'}</button>
         <button class="btn btn-sm btn-outline" data-act="suspend" data-id="${u.id}">${u.is_suspended ? 'Unsuspend' : 'Suspend'}</button>
-        ${u.role !== 'platform_admin' ? `<button class="btn btn-sm btn-outline" data-act="makeadmin" data-id="${u.id}">Make admin</button>` : ''}
+        ${!['admin', 'superadmin', 'platform_admin'].includes(String(u.role || '').toLowerCase()) ? `<button class="btn btn-sm btn-outline" data-act="makeadmin" data-id="${u.id}">Make admin</button>` : ''}
       </td>
     </tr>`;
   }
@@ -233,12 +249,12 @@
             toast(data.is_suspended ? 'User unsuspended' : 'User suspended — they will be signed out live');
             renderUsers();
           } else if (act === 'makeadmin') {
-            if (!confirm('Grant platform_admin role?')) return;
-            const { data: u2, error } = await c.from('profiles').update({ role: 'platform_admin' }).eq('id', id).select('id').maybeSingle();
+            if (!confirm('Grant admin role to this account?')) return;
+            const { data: u2, error } = await c.from('profiles').update({ role: 'admin' }).eq('id', id).select('id').maybeSingle();
             if (error) throw error;
-            if (!u2) throw new Error('Update blocked — run schema-v15');
+            if (!u2) throw new Error('Update blocked by RLS — manage role via control plane (studeco-app.vercel.app).');
             await audit('make_admin', 'user', id);
-            toast('User is now platform admin');
+            toast('User is now admin');
             renderUsers();
           }
         } catch (e) {
@@ -836,16 +852,27 @@
       .eq('status', 'pending')
       .order('created_at', { ascending: false });
     if (error) { body.innerHTML = '<p>' + esc(error.message) + '</p>'; return; }
-    const rows = (data || []).map(r => `
+    const rows = (data || []).map(r => {
+      const reqField = r.field || (r.requested_education_level ? 'education_level' : 'institution');
+      const oldVal = r.old_value || r.current_institution || r.current_education_level || '';
+      const newVal = r.new_value || r.requested_institution || r.requested_education_level || '';
+      const label = r.request_type ? String(r.request_type).replace(/_/g, ' ') : reqField;
+      return `
       <tr>
-        <td>${esc(r.user?.full_name || r.user?.email || r.user_id)}</td>
-        <td>${esc(r.field)}: ${esc(r.old_value || '')} → <strong>${esc(r.new_value)}</strong></td>
+        <td>${esc(r.user?.full_name || r.user?.email || r.user_id)}${r.reason ? `<div style="font-size:0.78rem;color:var(--text-muted)">${esc(r.reason)}</div>` : ''}</td>
+        <td>${esc(label)}: ${esc(oldVal)} → <strong>${esc(newVal)}</strong></td>
         <td>
-          <button class="btn btn-sm btn-primary" data-approve="${r.id}" data-uid="${r.user_id}" data-field="${esc(r.field)}" data-val="${esc(r.new_value)}">Approve</button>
+          <button class="btn btn-sm btn-primary" data-approve="${r.id}" data-uid="${r.user_id}" data-field="${esc(reqField)}" data-val="${esc(newVal)}">Approve</button>
           <button class="btn btn-sm btn-outline" data-reject="${r.id}">Reject</button>
         </td>
-      </tr>`).join('') || '<tr><td colspan="3">No pending requests</td></tr>';
-    body.innerHTML = `<table class="data-table"><thead><tr><th>User</th><th>Change</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+      </tr>`;
+    }).join('') || '<tr><td colspan="3">No pending requests</td></tr>';
+    body.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">
+        <span style="color:var(--text-muted);font-size:0.88rem">Synced with Android app &amp; control plane</span>
+        <a class="btn btn-sm btn-outline" href="https://studeco-app.vercel.app" target="_blank" rel="noopener">Open Control Plane</a>
+      </div>
+      <table class="data-table"><thead><tr><th>User</th><th>Change</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
     body.querySelectorAll('[data-approve]').forEach(btn => {
       btn.onclick = async () => {
         const field = btn.getAttribute('data-field');
@@ -864,20 +891,18 @@
           } else if (field === 'programme') {
             patch.programme = val;
           } else if (field) {
-            // Generic safe fields only
             patch[field] = val;
           }
           const { data: updated, error: e1 } = await c.from('profiles').update(patch).eq('id', uid).select('id, institution, institution_verified, education_level').maybeSingle();
           if (e1) throw e1;
           if (!updated) {
-            throw new Error('Profile update blocked by RLS. Run sql/schema-v15-admin-apply.sql and confirm your account role is platform_admin.');
+            throw new Error('Profile update blocked by RLS. Approve via studeco-app.vercel.app or verify admin role.');
           }
           const { error: e2 } = await c.from('profile_change_requests')
             .update({ status: 'approved', reviewed_by: user.id, reviewed_at: new Date().toISOString() })
             .eq('id', reqId);
           if (e2) console.warn('request status', e2.message);
           await audit('approve_profile_change', 'profile', uid, { field, val });
-          // Notify the student so their app refreshes via realtime + inbox
           try {
             await c.from('notifications').insert({
               user_id: uid,

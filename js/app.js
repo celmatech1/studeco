@@ -14,6 +14,41 @@
       .replace(/"/g, "&quot;");
   }
 
+  function safeUrl(raw, fallback) {
+    var fb = fallback || "#";
+    if (!raw) return fb;
+    var s = String(raw).trim();
+    if (!s) return fb;
+    if (/^(javascript|vbscript|data):/i.test(s)) return fb;
+    if (/^(https?:\/\/|mailto:|tel:|studeco:\/\/|\/|#)/i.test(s)) return s;
+    if (/^[a-z0-9._-]+\.(html|php)?(\?|#|$)/i.test(s)) return s;
+    return fb;
+  }
+
+  function copyTextToClipboard(text, okMsg) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () {
+          toast(okMsg || "Link copied", "success");
+        }).catch(function () {
+          toast(text, "info");
+        });
+      } else {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        toast(okMsg || "Link copied", "success");
+      }
+    } catch (e) {
+      toast("Could not copy link", "error");
+    }
+  }
+
   function toast(msg, type) {
     type = type || "info";
     var el = document.getElementById("toast");
@@ -187,18 +222,120 @@
         toast((ev && ev.detail && ev.detail.reason) || "Account locked", "error");
       } catch (e) {}
     });
-    // Live feature flags (admin upload toggles, etc.)
+    // Live multiplexed Supabase Realtime sync across all 22 tables (matches Android SupabaseRealtimeClient.kt)
     try {
       var fc = StudeCoAuth.getClient();
       if (fc) {
-        fc.channel("feature-flags-live")
-          .on("postgres_changes", { event: "*", schema: "public", table: "feature_flags" }, function () {
-            loadFeatureFlags().then(function () {
+        if (window.__studecoLiveChannel) {
+          try { fc.removeChannel(window.__studecoLiveChannel); } catch (eRm) {}
+        }
+        var _rtTimers = {};
+        function rtDebounce(key, fn, delay) {
+          clearTimeout(_rtTimers[key]);
+          _rtTimers[key] = setTimeout(function () {
+            try { fn(); } catch (eFn) {}
+          }, delay || 250);
+        }
+        var ch = fc.channel("studeco-web-live:" + (user && user.id ? user.id : "guest"));
+        var refreshConfig = function () {
+          rtDebounce("cfg", function () {
+            loadFeatureFlags(true).then(function () {
               applyUploadFlagsIn(document);
-              try { toast("Platform settings updated", "info"); } catch (e) {}
+              if (typeof window.__studecoRefreshBanners === "function") window.__studecoRefreshBanners();
             }).catch(function () {});
+          }, 250);
+        };
+        ch.on("postgres_changes", { event: "*", schema: "public", table: "feature_flags" }, refreshConfig)
+          .on("postgres_changes", { event: "*", schema: "public", table: "app_config" }, refreshConfig)
+          .on("postgres_changes", { event: "*", schema: "public", table: "promoted_banners" }, function () {
+            rtDebounce("banners", function () {
+              if (typeof window.__studecoRefreshBanners === "function") window.__studecoRefreshBanners();
+            }, 300);
           })
-          .subscribe();
+          .on("postgres_changes", { event: "*", schema: "public", table: "institutions" }, refreshConfig);
+
+        // Live feed, communities, study hub, marketplace, opportunities
+        ["posts", "post_comments", "post_likes", "post_bookmarks"].forEach(function (tbl) {
+          ch.on("postgres_changes", { event: "*", schema: "public", table: tbl }, function () {
+            rtDebounce("feed", function () {
+              if ((window.STUDECO_PAGE || "home") === "home" && typeof window.__studecoSoftRefreshFeed === "function") {
+                window.__studecoSoftRefreshFeed();
+              }
+            }, 600);
+          });
+        });
+        ["groups", "group_members", "group_join_requests"].forEach(function (tbl) {
+          ch.on("postgres_changes", { event: "*", schema: "public", table: tbl }, function () {
+            rtDebounce("groups", function () {
+              if (window.STUDECO_PAGE === "communities" && typeof window.__studecoRefreshCommunities === "function") {
+                window.__studecoRefreshCommunities();
+              }
+            }, 500);
+          });
+        });
+        ch.on("postgres_changes", { event: "*", schema: "public", table: "resources" }, function () {
+          rtDebounce("study", function () {
+            if (window.STUDECO_PAGE === "study" && typeof window.__studecoRefreshStudy === "function") {
+              window.__studecoRefreshStudy();
+            }
+          }, 500);
+        });
+        ch.on("postgres_changes", { event: "*", schema: "public", table: "marketplace_listings" }, function () {
+          rtDebounce("market", function () {
+            if (window.STUDECO_PAGE === "marketplace" && typeof window.__studecoRefreshMarketplace === "function") {
+              window.__studecoRefreshMarketplace();
+            }
+          }, 500);
+        });
+        ch.on("postgres_changes", { event: "*", schema: "public", table: "opportunities" }, function () {
+          rtDebounce("opps", function () {
+            if (window.STUDECO_PAGE === "opportunities" && typeof window.__studecoRefreshOpportunities === "function") {
+              window.__studecoRefreshOpportunities();
+            }
+          }, 500);
+        });
+        if (user && user.id) {
+          ["tasks"].forEach(function (tbl) {
+            ch.on("postgres_changes", { event: "*", schema: "public", table: tbl, filter: "user_id=eq." + user.id }, function () {
+              rtDebounce("tasks", function () {
+                if (window.STUDECO_PAGE === "planner" && typeof window.__studecoRefreshPlanner === "function") {
+                  window.__studecoRefreshPlanner();
+                }
+              }, 350);
+            });
+          });
+          ["conversations", "conversation_members"].forEach(function (tbl) {
+            ch.on("postgres_changes", { event: "*", schema: "public", table: tbl }, function () {
+              rtDebounce("convs", function () {
+                try { refreshMsgBadge(); } catch (eM) {}
+                if (document.getElementById("convList") && typeof loadConversations === "function") {
+                  loadConversations();
+                }
+              }, 350);
+            });
+          });
+          ["student_connections", "user_blocks", "profile_change_requests"].forEach(function (tbl) {
+            ch.on("postgres_changes", { event: "*", schema: "public", table: tbl }, function () {
+              rtDebounce("social", function () {
+                if (typeof refreshNotifBadge === "function") refreshNotifBadge();
+                if (window.STUDECO_PAGE === "profile" && typeof window.__studecoRefreshProfileMeta === "function") {
+                  window.__studecoRefreshProfileMeta();
+                }
+              }, 450);
+            });
+          });
+          ch.on("postgres_changes", { event: "UPDATE", schema: "public", table: "profiles", filter: "id=eq." + user.id }, function () {
+            rtDebounce("self-prof", function () {
+              if (StudeCoAuth.refreshProfileFromServer) {
+                StudeCoAuth.refreshProfileFromServer().then(function (u2) { if (u2) user = u2; }).catch(function () {});
+              }
+            }, 300);
+          });
+        }
+        window.__studecoLiveChannel = ch.subscribe();
+        window.addEventListener("beforeunload", function () {
+          try { if (window.__studecoLiveChannel) fc.removeChannel(window.__studecoLiveChannel); } catch (eU) {}
+        });
       }
     } catch (e) {}
     // Heartbeat: re-check privileged profile every 2 minutes + on focus
@@ -248,8 +385,9 @@
         if (!publicKey) {
           try {
             var r = await fetch(base + "/push/vapid-public-key");
+            if (!r.ok) return;
             var j = await r.json();
-            publicKey = j.publicKey || "";
+            publicKey = (j && j.publicKey) || "";
           } catch (e) { return; }
         }
         if (!publicKey) return;
@@ -260,15 +398,32 @@
             applicationServerKey: await urlBase64ToUint8Array(publicKey)
           });
         }
+        var subJson = sub.toJSON ? sub.toJSON() : {};
         var c = StudeCoAuth.getClient();
         var { data: sess } = await c.auth.getSession();
         var token = sess && sess.session && sess.session.access_token;
+        var uid = sess && sess.session && sess.session.user && sess.session.user.id;
+        // Save directly in Supabase push_subscriptions (RLS-scoped to auth.uid())
+        if (c && uid && subJson.endpoint && subJson.keys && subJson.keys.p256dh && subJson.keys.auth) {
+          try {
+            await c.from("push_subscriptions").upsert({
+              user_id: uid,
+              endpoint: subJson.endpoint,
+              p256dh: subJson.keys.p256dh,
+              auth: subJson.keys.auth,
+              user_agent: (navigator.userAgent || "").slice(0, 300),
+              updated_at: new Date().toISOString()
+            }, { onConflict: "endpoint" });
+          } catch (eSubDb) {}
+        }
         if (!token) return;
-        await fetch(base + "/push/subscribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
-          body: JSON.stringify({ subscription: sub.toJSON() })
-        });
+        try {
+          await fetch(base + "/push/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+            body: JSON.stringify({ subscription: subJson })
+          });
+        } catch (ePushApi) {}
       } catch (e) {
         console.warn("Web Push register failed", e && e.message);
       }
@@ -447,8 +602,19 @@
     function avatarHtml(url, name, size) {
       size = size || "";
       var cls = size === "lg" ? "avatar-lg" : size === "sm" ? "avatar-sm" : "avatar";
-      if (url) return '<div class="' + cls + '"><img src="' + escapeHtml(url) + '" alt=""></div>';
+      if (url) return '<div class="' + cls + '"><img src="' + escapeHtml(safeUrl(url, "")) + '" alt=""></div>';
       return '<div class="' + cls + '">' + initials(name) + "</div>";
+    }
+    function verifiedBadgeHtml(person) {
+      if (!person) return "";
+      var isFull = !!(person.is_verified || person.institution_verified);
+      var isEmailOnly = !isFull && !!person.email_verified;
+      if (!isFull && !isEmailOnly) return "";
+      var label = isFull ? "Verified student" : "Email verified";
+      var stroke = isFull ? "#1a56db" : "#0e9f6e";
+      return '<span class="verified-badge" title="' + label + '" aria-label="' + label + '">' +
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="' + stroke + '" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>';
     }
     /** Presence — same rules as Android PresenceAndScopeUtils */
     function presenceOf(p) {
@@ -736,16 +902,41 @@
       link = (link || "").trim();
       meta = meta || {};
       var type = (meta.type || "").toLowerCase();
+      // Normalize Android slash paths & studeco:// scheme
+      var clean = link.replace(/^studeco:\/\//i, "").replace(/^https?:\/\/(www\.)?studeco\.space\//i, "").replace(/^\/+/, "");
+      var slashPost = clean.match(/^(?:post|p)\/([a-zA-Z0-9-]{4,})/i);
+      if (slashPost) {
+        try { sessionStorage.setItem("studeco_pending_post_id", slashPost[1]); } catch (eSP) {}
+        location.href = "/post.html?id=" + encodeURIComponent(slashPost[1]);
+        return;
+      }
+      var slashGroup = clean.match(/^group\/([a-zA-Z0-9-]{4,})/i);
+      if (slashGroup) {
+        location.href = "communities.html#group:" + encodeURIComponent(slashGroup[1]);
+        return;
+      }
+      var slashProfile = clean.match(/^(?:profile|user)\/([a-zA-Z0-9-]{4,})/i);
+      if (slashProfile) {
+        location.href = "profile.html?user=" + encodeURIComponent(slashProfile[1]);
+        return;
+      }
+      var slashChat = clean.match(/^chat\/([a-zA-Z0-9-]{4,})/i);
+      if (slashChat) {
+        location.href = "messages.html#conv:" + encodeURIComponent(slashChat[1]);
+        return;
+      }
       if (!link && meta.post_id) {
         try { sessionStorage.setItem("studeco_pending_post_id", meta.post_id); } catch (eN) {}
         location.href = "/post.html?id=" + encodeURIComponent(meta.post_id);
         return;
       }
-      if (type.indexOf("message") >= 0 || link.indexOf("messages") >= 0 || link === "#messages") {
-        location.href = "messages.html";
+      if (type.indexOf("message") >= 0 || link.indexOf("messages") >= 0 || link === "#messages" || clean === "chat") {
+        var convId = meta.conversation_id || "";
+        if (!convId && link.indexOf("conv:") >= 0) convId = link.split("conv:")[1].split("&")[0];
+        location.href = convId ? ("messages.html#conv:" + encodeURIComponent(convId)) : "messages.html";
         return;
       }
-      if (type.indexOf("group") >= 0 || link.indexOf("group") >= 0) {
+      if (type.indexOf("group") >= 0 || link.indexOf("group") >= 0 || clean === "communities") {
         var gid = meta.group_id || "";
         if (!gid && link.indexOf("#group:") >= 0) gid = link.split("#group:")[1];
         else if (!gid && link.indexOf("group:") >= 0) gid = link.split("group:")[1];
@@ -769,11 +960,26 @@
         location.href = "marketplace.html";
         return;
       }
+      if (clean === "study" || link.indexOf("study") >= 0) {
+        location.href = "study.html";
+        return;
+      }
+      if (clean === "planner" || link.indexOf("planner") >= 0) {
+        location.href = "planner.html";
+        return;
+      }
+      if (clean === "ai" || link.indexOf("ai.html") >= 0) {
+        location.href = "ai.html";
+        return;
+      }
+      if (clean === "saved") {
+        location.href = "profile.html#saved";
+        return;
+      }
       if (link.indexOf("profile") >= 0 || meta.user_id) {
         var uid = meta.user_id || (link.split("profile:")[1] || "").replace(/[^a-zA-Z0-9-]/g, "");
         if (uid) {
-          if ((window.STUDECO_PAGE || "home") === "home") viewProfile(uid);
-          else location.href = "dashboard.html#profile:" + uid;
+          location.href = "profile.html?user=" + encodeURIComponent(uid);
         } else location.href = "profile.html";
         return;
       }
@@ -789,7 +995,8 @@
         location.href = "dashboard.html";
         return;
       }
-      location.href = link && link.indexOf(".html") > 0 ? link : "dashboard.html";
+      var safeDest = safeUrl(link, "dashboard.html");
+      location.href = (safeDest.indexOf(".html") > 0 || safeDest.indexOf("https://") === 0) ? safeDest : "dashboard.html";
     }
 
     document.getElementById("notifBtn")?.addEventListener("click", async function (e) {
@@ -895,10 +1102,11 @@
     async function renderHome() {
       pageTitle.textContent = "Home";
       contentArea.innerHTML =
+        '<div id="homePromotedBanners" class="promoted-banner-strip" style="display:none"></div>' +
         '<div class="search-bar"><input id="globalSearch" placeholder="Search students or posts…" aria-label="Search"><button class="btn btn-primary btn-sm" id="doSearch" type="button">Search</button></div>' +
         '<div id="searchResults" style="display:none;margin-bottom:1rem"></div>' +
         '<div class="dash-grid"><div><div class="feed-card"><div class="feed-header"><strong>Academic feed</strong>' +
-        '<button class="btn btn-primary composer-launch" id="openComposer" type="button"><span class="composer-launch-icon">✎</span> New post</button></div>' +
+        '<button class="btn btn-primary composer-launch" id="openComposer" type="button">New post</button></div>' +
         '<div class="feed-filter-bar" style="padding:0.75rem 1.25rem 0">' +
         '<button type="button" data-f="public" class="' + (feedFilter === "public" ? "active" : "") + '">Public</button>' +
         '<button type="button" data-f="institution" class="' + (feedFilter === "institution" ? "active" : "") + '">My institution</button>' +
@@ -914,12 +1122,73 @@
         '<label class="btn btn-sm btn-outline" style="cursor:pointer;margin:0">Image<input type="file" id="postImage" accept="image/*" style="display:none"></label>' +
         '<button class="btn btn-sm btn-primary" id="submitPost" type="button">Post</button><button class="btn btn-sm btn-outline" id="cancelPost" type="button">Cancel</button></div></div>' +
         '<div id="feedList"><div class="empty-state">Loading feed…</div></div></div></div>' +
-        '<div><div class="widget"><h3>Your campus</h3><p style="font-size:0.9rem;color:var(--text-muted)">' + escapeHtml(instLabel(user.institution)) + "</p>" +
-        "<p style=\"font-size:0.9rem;margin-top:0.35rem\"><strong>" + escapeHtml(user.educationLevel === "secondary" ? "Secondary" : "University") + "</strong></p>" +
-        '<div style="margin-top:1rem;display:flex;flex-direction:column;gap:0.5rem">' +
+        '<div class="dash-rail">' +
+        '<div class="widget"><h3>Your campus</h3>' +
+        '<p class="rail-inst">' + escapeHtml(instLabel(user.institution)) + "</p>" +
+        '<p class="rail-meta">' + escapeHtml(user.educationLevel === "secondary" ? "Secondary track" : "University track") + (user.programme ? (" · " + escapeHtml(user.programme)) : "") + "</p>" +
+        '<div class="pulse-stats" id="campusPulseStats">' +
+        '<div class="pulse-stat"><strong id="pulseTasks">—</strong><span>Open tasks</span></div>' +
+        '<div class="pulse-stat"><strong id="pulseMsgs">—</strong><span>Unread</span></div>' +
+        '<div class="pulse-stat"><strong id="pulseFriends">—</strong><span>Connections</span></div>' +
+        '</div>' +
+        '<div class="rail-links">' +
+        '<button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'study\')">Study Hub</button>' +
+        '<button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'planner\')">Planner</button>' +
         '<button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'messages\')">Messages</button>' +
         '<button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'communities\')">Communities</button>' +
-        '<button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'marketplace\')">Marketplace</button></div></div></div></div>';
+        '<button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'marketplace\')">Marketplace</button>' +
+        '<button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'opportunities\')">Opportunities</button>' +
+        '</div></div></div></div>';
+
+      async function loadHomeBanners() {
+        var box = document.getElementById("homePromotedBanners");
+        if (!box || !StudeCoDB.getPromotedBanners) return;
+        try {
+          var banners = await StudeCoDB.getPromotedBanners("home", user && user.educationLevel);
+          if (!banners || !banners.length) {
+            box.style.display = "none";
+            box.innerHTML = "";
+            return;
+          }
+          box.style.display = "grid";
+          box.innerHTML = banners.slice(0, 2).map(function (b) {
+            var ctaUrl = b.cta_url ? safeUrl(b.cta_url, "#") : "";
+            var isExt = ctaUrl && /^https?:\/\//i.test(ctaUrl) && ctaUrl.indexOf("studeco.space") < 0;
+            return '<article class="promoted-banner-card">' +
+              '<div class="promoted-banner-copy">' +
+              (b.badge ? '<span class="meta-kicker">' + escapeHtml(b.badge) + '</span>' : '') +
+              '<h3>' + escapeHtml(b.title || "Campus update") + '</h3>' +
+              (b.subtitle ? '<p>' + escapeHtml(b.subtitle) + '</p>' : '') +
+              '</div>' +
+              (ctaUrl && b.cta_label ? '<a class="btn btn-primary btn-sm" href="' + escapeHtml(ctaUrl) + '"' + (isExt ? ' target="_blank" rel="noopener"' : '') + '>' + escapeHtml(b.cta_label) + '</a>' : '') +
+              '</article>';
+          }).join("");
+        } catch (e) {
+          box.style.display = "none";
+        }
+      }
+      window.__studecoRefreshBanners = loadHomeBanners;
+      window.__studecoSoftRefreshFeed = function () {
+        var composer = document.getElementById("composer");
+        if (composer && composer.style.display === "block") return;
+        if (document.getElementById("feedList")) loadFeed();
+      };
+      loadHomeBanners();
+      (async function loadCampusPulse() {
+        try {
+          var tasksP = StudeCoDB.getTasks().catch(function () { return []; });
+          var unreadP = StudeCoDB.unreadMessageCount().catch(function () { return 0; });
+          var friendsP = StudeCoDB.getFriends().catch(function () { return []; });
+          var res = await Promise.all([tasksP, unreadP, friendsP]);
+          var openTasks = (res[0] || []).filter(function (t) { return !t.completed; }).length;
+          var tEl = document.getElementById("pulseTasks");
+          var mEl = document.getElementById("pulseMsgs");
+          var fEl = document.getElementById("pulseFriends");
+          if (tEl) tEl.textContent = String(openTasks);
+          if (mEl) mEl.textContent = String(res[1] || 0);
+          if (fEl) fEl.textContent = String((res[2] || []).length);
+        } catch (e) {}
+      })();
 
       document.querySelectorAll(".feed-filter-bar button").forEach(function (btn) {
         btn.onclick = function () {
@@ -1126,8 +1395,9 @@
           };
         }
       } catch (e) {
-        console.error(e);
-        list.innerHTML = '<div class="empty-state"><p>Could not load feed. Check Supabase config & schema.</p></div>';
+        console.error("loadFeed failed:", e);
+        var msg = (e && e.message) ? escapeHtml(e.message) : "Please try again in a moment.";
+        list.innerHTML = '<div class="empty-state"><p>Could not load feed.</p><p style="font-size:0.85rem;color:var(--text-muted);margin-top:0.35rem">' + msg + '</p></div>';
       }
     }
 
@@ -1152,9 +1422,11 @@
         var myRx = reactions[p.id];
         var bookmarked = !!bookmarks[p.id];
         var isAuthor = p.author && p.author.id === user.id;
-        var img = p.image_url
-          ? '<div class="feed-image"><img src="' + escapeHtml(p.image_url) + '" alt="" loading="lazy"></div>'
+        var imgSrc = p.image_url ? safeUrl(p.image_url, "") : "";
+        var img = imgSrc
+          ? '<div class="feed-image"><img src="' + escapeHtml(imgSrc) + '" alt="" loading="lazy"></div>'
           : "";
+        var safeLink = p.link_url ? safeUrl(p.link_url, "") : "";
         var edited = p.edited_at ? ' · <span class="feed-edited">edited</span>' : "";
         var typeLabel = (p.post_type || "discussion").replace(/_/g, " ");
         return '<article class="feed-item" data-id="' + p.id + '">' +
@@ -1166,7 +1438,7 @@
           (p.visibility === "public" ? ' <span class="badge badge-free">Public</span>' : "") +
           '</div><div class="feed-time">' + timeAgo(p.created_at) + edited + "</div></div></div>" +
           '<div class="feed-body">' + formatPostContent(p.content) +
-          (p.link_url ? '<div class="feed-link-row"><a class="post-link" href="' + escapeHtml(p.link_url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(p.link_url) + "</a></div>" : "") +
+          (safeLink ? '<div class="feed-link-row"><a class="post-link" href="' + escapeHtml(safeLink) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(p.link_url) + "</a></div>" : "") +
           "</div>" + img +
           '<div class="feed-actions">' +
           '<button type="button" class="fa-btn like-btn' + (myRx ? " active" : "") + '" data-id="' + p.id + '" title="Like">' +
@@ -1466,8 +1738,11 @@
           else if (fs.status === "accepted") friendBtn = '<button class="btn btn-outline btn-sm" disabled>Friends</button>';
           else if (fs.status === "blocked") friendBtn = '<button class="btn btn-outline btn-sm" disabled>Blocked</button>';
         }
+        var profileUrl = "https://studeco.space/profile/" + encodeURIComponent(userId);
+        var profileAppUrl = "studeco://profile/" + encodeURIComponent(userId);
         contentArea.innerHTML =
-          '<div class="card" style="max-width:560px"><div style="display:flex;gap:1.25rem;align-items:center;flex-wrap:wrap">' +
+          '<button type="button" class="back-btn" id="profileBackBtn2">← Back</button>' +
+          '<div class="card" style="max-width:580px"><div style="display:flex;gap:1.25rem;align-items:center;flex-wrap:wrap">' +
           avatarHtml(p.avatar_url, p.full_name, "lg") +
           "<div><h2 style=\"font-size:1.35rem\">" + escapeHtml(p.full_name) + verifiedBadgeHtml(p) + "</h2>" +
           '<p style="color:var(--text-muted)">' + escapeHtml(p.programme || "") + "</p>" +
@@ -1475,15 +1750,24 @@
           (p ? '<p style="font-size:0.8rem;margin-top:0.25rem"><span class="online-dot' + (isPeerActive(p) ? " on" : "") + '"></span>' + formatPresenceLabel(p) + "</p>" : "") +
           "</div></div>" +
           (p.bio ? '<p style="margin-top:1rem">' + escapeHtml(p.bio) + "</p>" : "") +
-          '<div class="profile-card-actions">' + friendBtn +
-          (!isSelf ? '<button class="btn btn-outline btn-sm" id="btnMsg">Send message</button><button class="btn btn-outline btn-sm" id="btnBlock">Block</button>' : "") +
+          '<div class="profile-card-actions" style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:1.1rem">' + friendBtn +
+          (!isSelf ? '<button class="btn btn-outline btn-sm" id="btnMsg">Send message</button><button class="btn btn-outline btn-sm" id="btnBlock">Block</button><button class="btn btn-outline btn-sm" id="btnReportUser">Report</button>' : "") +
+          '<button class="btn btn-outline btn-sm" id="btnCopyPubProfile">Copy link</button>' +
+          '<a class="btn btn-outline btn-sm" href="' + escapeHtml(profileAppUrl) + '">Open in app</a>' +
           "</div></div>";
+        document.getElementById("profileBackBtn2")?.addEventListener("click", function () {
+          if (window.history.length > 1 && document.referrer) history.back();
+          else navigate(window.STUDECO_PAGE || "home", { forceInPage: true });
+        });
+        document.getElementById("btnCopyPubProfile")?.addEventListener("click", function () {
+          copyTextToClipboard(profileUrl, "Profile link copied");
+        });
         document.getElementById("btnFriend")?.addEventListener("click", async function () {
-          try { await StudeCoDB.sendFriendRequest(userId); toast("Friend request sent", "success"); viewProfile(userId); }
+          try { await StudeCoDB.sendFriendRequest(userId); toast("Connection request sent", "success"); viewProfile(userId); }
           catch (e) { toast(e.message, "error"); }
         });
         document.getElementById("btnAcceptFr")?.addEventListener("click", async function () {
-          try { await StudeCoDB.respondFriendRequest(fs.id, true); toast("You are now friends", "success"); viewProfile(userId); }
+          try { await StudeCoDB.respondFriendRequest(fs.id, true); toast("You are now connected", "success"); viewProfile(userId); }
           catch (e) { toast(e.message, "error"); }
         });
         document.getElementById("btnMsg")?.addEventListener("click", async function () {
@@ -1492,12 +1776,18 @@
             var conv = await StudeCoDB.startDirectConversation(userId);
             var cid = conv && (conv.id || conv);
             if (!cid) throw new Error("Could not start conversation");
-            location.href = "messages#conv:" + cid;
+            location.href = "messages.html#conv:" + encodeURIComponent(cid);
           } catch (e) { toast(e.message, "error"); }
         });
         document.getElementById("btnBlock")?.addEventListener("click", async function () {
           if (!confirm("Block this user?")) return;
           try { await StudeCoDB.blockUser(userId); toast("User blocked", "success"); navigate("home"); }
+          catch (e) { toast(e.message, "error"); }
+        });
+        document.getElementById("btnReportUser")?.addEventListener("click", async function () {
+          var reason = prompt("Reason for reporting this profile:");
+          if (!reason || !String(reason).trim()) return;
+          try { await StudeCoDB.submitReport({ targetType: "user", targetId: userId, reason: String(reason).trim() }); toast("Report submitted", "success"); }
           catch (e) { toast(e.message, "error"); }
         });
       } catch (e) {
@@ -1508,6 +1798,10 @@
     // ========== COMMUNITIES ==========
     async function renderCommunities() {
       pageTitle.textContent = "Communities";
+      window.__studecoRefreshCommunities = function () {
+        if (!document.getElementById("groupForm") || document.getElementById("groupForm").style.display === "block") return;
+        if (document.getElementById("groupsGrid")) renderCommunities();
+      };
       contentArea.innerHTML =
         '<div class="page-hero-card"><h2>Study communities</h2><p>Discover public & institution groups for ' +
         (user.educationLevel === "secondary" ? "secondary school" : "university") +
@@ -1709,9 +2003,11 @@
         var isMember = !!membership;
 
         var shareUrl = ((window.StudeCoConfig && (StudeCoConfig.SITE_URL || StudeCoConfig.OFFICIAL_WEBSITE)) || location.origin || "").replace(/\/$/, "") + "/group/" + encodeURIComponent(groupId);
+        var groupAppUrl = "studeco://group/" + encodeURIComponent(groupId);
+        var groupImg = safeUrl(g.cover_url || g.icon_url || g.avatar_url || "", "");
         contentArea.innerHTML =
           '<div class="group-hero">' +
-          (g.avatar_url ? '<img src="' + escapeHtml(g.avatar_url) + '" alt="" class="group-hero-avatar">' : "") +
+          (groupImg ? '<img src="' + escapeHtml(groupImg) + '" alt="" class="group-hero-avatar">' : "") +
           '<h2 style="font-size:1.5rem;margin-bottom:0.35rem">' + escapeHtml(g.name) + "</h2>" +
           "<p style=\"opacity:0.9\">" + escapeHtml(g.description || "") + "</p>" +
           '<p style="font-size:0.85rem;margin-top:0.5rem;opacity:0.8">' + members.length + " members · " + escapeHtml(g.group_type || "community") +
@@ -1723,16 +2019,17 @@
           (isMember
             ? '<button class="btn btn-sm" type="button" style="background:rgba(255,255,255,0.2);color:white;border:none" onclick="leaveGroupAct(\'' + groupId + "')\">Leave</button>"
             : '<button class="btn btn-sm" type="button" style="background:white;color:var(--primary)" onclick="joinGroupAct(\'' + groupId + "')\">" + (g.requires_approval ? "Request to join" : "Join group") + "</button>") +
-          (isMember ? ' <button class="btn btn-sm" type="button" style="background:rgba(255,255,255,0.2);color:white;border:none" id="btnShareGroup">Share</button>' : "") +
+          ' <button class="btn btn-sm" type="button" style="background:rgba(255,255,255,0.2);color:white;border:none" id="btnShareGroup">Copy link</button>' +
+          ' <a class="btn btn-sm" style="background:rgba(255,255,255,0.2);color:white;border:none;text-decoration:none" href="' + escapeHtml(groupAppUrl) + '">Open in app</a>' +
           ' <button class="btn btn-sm" type="button" style="background:rgba(255,255,255,0.2);color:white;border:none" onclick="navigate(\'communities\')">← Back</button></div></div>';
         setTimeout(function () {
           var sb = document.getElementById("btnShareGroup");
           if (sb) sb.onclick = function () {
             if (navigator.share) {
               navigator.share({ title: g.name, text: g.description || "Join this Stude-Co group", url: shareUrl }).catch(function () {});
-            } else if (navigator.clipboard) {
-              navigator.clipboard.writeText(shareUrl).then(function () { toast("Group link copied", "success"); }).catch(function () { prompt("Copy link:", shareUrl); });
-            } else prompt("Copy link:", shareUrl);
+            } else {
+              copyTextToClipboard(shareUrl, "Group link copied");
+            }
           };
         }, 0);
 
@@ -2464,34 +2761,226 @@ if (blocked) {
         renderModuleDisabled("Study Hub", "Study Hub is temporarily disabled by the platform admin.");
         return;
       }
+      var uidKey = (user && user.id) ? user.id : "guest";
+      var cardsKey = "studeco_flashcards_" + uidKey;
+      var notesKey = "studeco_quicknotes_" + uidKey;
+      var timerInterval = null;
+      var timerMode = "focus";
+      var timerSeconds = 25 * 60;
+      var timerRunning = false;
+
+      function loadFlashcards() {
+        try {
+          var arr = JSON.parse(localStorage.getItem(cardsKey) || "[]");
+          return Array.isArray(arr) ? arr : [];
+        } catch (e) { return []; }
+      }
+      function saveFlashcards(arr) {
+        try { localStorage.setItem(cardsKey, JSON.stringify(arr)); } catch (e) {}
+      }
+
       contentArea.innerHTML =
-        '<div class="page-hero-card"><h2>Study Hub</h2><p>Share and discover notes, past papers, slides and guides for your campus. Scroll freely — everything stays on this page.</p>' +
-        '<p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0">Flashcards, Focus Timer and Study Streaks are available in the Android app.</p></div>' +
+        '<div class="page-hero-card"><h2>Study Hub</h2><p>Resources, flashcards, focus timer and revision notes in one workspace.</p></div>' +
+        '<div class="segmented-tabs" id="studyTabs" role="tablist">' +
+        '<button type="button" class="seg-tab active" data-stab="resources">Resources</button>' +
+        '<button type="button" class="seg-tab" data-stab="flashcards">Flashcards</button>' +
+        '<button type="button" class="seg-tab" data-stab="focus">Focus timer</button>' +
+        '<button type="button" class="seg-tab" data-stab="notes">Quick notes</button>' +
+        '</div>' +
+        '<div id="studyTabResources">' +
         '<div class="card" style="margin-bottom:1.25rem"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">' +
         "<div><h2 style=\"font-size:1.1rem;margin:0\">Browse resources</h2></div>" +
         '<button class="btn btn-primary btn-sm" id="btnNewResource" type="button">+ Add resource</button></div>' +
         '<div class="group-search-bar" style="margin-top:1rem">' +
         '<input id="rSearch" placeholder="Search by title or description…">' +
-        '<input id="rFilterSubject" placeholder="Subject" style="max-width:140px">' +
+        '<input id="rFilterSubject" placeholder="Subject" style="max-width:160px">' +
         '<button class="btn btn-outline btn-sm" type="button" id="rSearchBtn">Filter</button></div>' +
         '<div id="resourceForm" class="friendly-form" style="display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)">' +
-        '<div class="form-group"><label>Title</label><input id="rTitle" placeholder="e.g. Anatomy revision notes"></div>' +
-        '<div class="form-group"><label>Subject</label><input id="rSubject" placeholder="e.g. Anatomy"></div>' +
-        '<div class="form-group"><label>Type</label><select id="rType"><option value="notes">Lecture notes</option><option value="past_paper">Past paper</option><option value="guide">Study guide</option><option value="slides">Slides</option><option value="other">Other</option></select></div>' +
+        '<div class="form-row"><div class="form-group"><label>Title</label><input id="rTitle" placeholder="e.g. Anatomy revision notes"></div>' +
+        '<div class="form-group"><label>Subject</label><input id="rSubject" placeholder="e.g. Anatomy"></div></div>' +
+        '<div class="form-row"><div class="form-group"><label>Type</label><select id="rType"><option value="notes">Lecture notes</option><option value="past_paper">Past paper</option><option value="guide">Study guide</option><option value="slides">Slides</option><option value="other">Other</option></select></div>' +
+        '<div class="form-group"><label>Visibility</label><select id="rVis"><option value="institution">Institution</option><option value="public">Public</option><option value="programme">Programme only</option></select></div></div>' +
         '<div class="form-group"><label>Description</label><textarea id="rDesc" rows="3" placeholder="What does this resource cover?"></textarea></div>' +
         '<div class="form-group"><label>Link (optional)</label><input id="rLink" placeholder="https://…"></div>' +
         '<div class="form-group"><label>File (PDF/image/doc, max 15MB)</label><input type="file" id="rFile" accept=".pdf,image/*,.doc,.docx,.ppt,.pptx,.txt"></div>' +
-        '<div class="form-group"><label>Visibility</label><select id="rVis"><option value="institution">Institution</option><option value="public">Public</option><option value="programme">Programme only</option></select></div>' +
         '<button class="btn btn-primary btn-sm" type="button" id="submitResource">Publish resource</button> <button class="btn btn-outline btn-sm" type="button" id="cancelResource">Cancel</button></div></div>' +
-        '<div class="group-type-filters" id="resourceTypeFilters" style="margin-top:0.75rem">' +
+        '<div class="group-type-filters" id="resourceTypeFilters" style="margin-bottom:0.9rem">' +
         '<button type="button" class="chip active" data-rtype="all">All</button>' +
         '<button type="button" class="chip" data-rtype="notes">Notes</button>' +
         '<button type="button" class="chip" data-rtype="past_paper">Past papers</button>' +
         '<button type="button" class="chip" data-rtype="guide">Guides</button>' +
         '<button type="button" class="chip" data-rtype="slides">Slides</button>' +
         '<button type="button" class="chip" data-rtype="other">Other</button></div>' +
-        '<div id="resourcesList" class="resource-grid"><div class="empty-state">Loading…</div></div>';
+        '<div id="resourcesList" class="resource-grid"><div class="empty-state">Loading…</div></div>' +
+        '</div>' +
+        '<div id="studyTabFlashcards" style="display:none">' +
+        '<div class="card" style="margin-bottom:1rem">' +
+        '<div class="form-row"><div class="form-group"><label>Deck</label><input id="fcDeck" placeholder="e.g. Calculus II"></div>' +
+        '<div class="form-group"><label>Front (question / prompt)</label><input id="fcFront" placeholder="Define the chain rule"></div></div>' +
+        '<div class="form-group"><label>Back (answer)</label><textarea id="fcBack" rows="2" placeholder="If y = f(g(x)), then dy/dx = f\'(g(x)) · g\'(x)"></textarea></div>' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.5rem">' +
+        '<button type="button" class="btn btn-primary btn-sm" id="fcAddBtn">Add flashcard</button>' +
+        '<span id="fcSummary" class="mono-stat"></span></div></div>' +
+        '<div id="fcGrid" class="flashcard-grid"></div>' +
+        '</div>' +
+        '<div id="studyTabFocus" style="display:none">' +
+        '<div class="card focus-timer-card">' +
+        '<div class="focus-modes">' +
+        '<button type="button" class="chip active" data-fmode="focus" data-mins="25">Focus · 25m</button>' +
+        '<button type="button" class="chip" data-fmode="short" data-mins="5">Short break · 5m</button>' +
+        '<button type="button" class="chip" data-fmode="long" data-mins="15">Long break · 15m</button>' +
+        '</div>' +
+        '<div id="focusClock" class="focus-clock">25:00</div>' +
+        '<p id="focusLabel" class="focus-sub">Deep work session</p>' +
+        '<div class="focus-controls">' +
+        '<button type="button" class="btn btn-primary" id="focusToggleBtn">Start</button>' +
+        '<button type="button" class="btn btn-outline" id="focusResetBtn">Reset</button>' +
+        '</div></div></div>' +
+        '<div id="studyTabNotes" style="display:none">' +
+        '<div class="card">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">' +
+        '<h3 style="margin:0">Quick revision notes</h3>' +
+        '<span id="quickNotesStatus" style="font-size:0.82rem;color:var(--text-muted)">Saved on this device</span></div>' +
+        '<textarea id="quickNotesArea" rows="12" style="width:100%;padding:0.85rem;border:1px solid var(--border);border-radius:10px;font-family:inherit;line-height:1.6" placeholder="Capture formulas, lecture takeaways, and exam checkpoints…"></textarea>' +
+        '</div></div>';
 
+      document.querySelectorAll("#studyTabs .seg-tab").forEach(function (tab) {
+        tab.onclick = function () {
+          var target = tab.getAttribute("data-stab");
+          document.querySelectorAll("#studyTabs .seg-tab").forEach(function (t) {
+            t.classList.toggle("active", t === tab);
+          });
+          document.getElementById("studyTabResources").style.display = target === "resources" ? "block" : "none";
+          document.getElementById("studyTabFlashcards").style.display = target === "flashcards" ? "block" : "none";
+          document.getElementById("studyTabFocus").style.display = target === "focus" ? "block" : "none";
+          document.getElementById("studyTabNotes").style.display = target === "notes" ? "block" : "none";
+        };
+      });
+
+      // Flashcards logic
+      function renderFlashcards() {
+        var grid = document.getElementById("fcGrid");
+        var sum = document.getElementById("fcSummary");
+        if (!grid) return;
+        var cards = loadFlashcards();
+        var mastered = cards.filter(function (c) { return c.mastered; }).length;
+        if (sum) sum.textContent = cards.length + " cards · " + mastered + " mastered";
+        if (!cards.length) {
+          grid.innerHTML = '<div class="empty-state"><p>No flashcards yet. Add your first Q/A card above.</p></div>';
+          return;
+        }
+        grid.innerHTML = cards.map(function (c, i) {
+          return '<article class="flashcard-item' + (c.flipped ? " is-flipped" : "") + (c.mastered ? " is-mastered" : "") + '" data-idx="' + i + '">' +
+            '<div class="fc-meta"><span>' + escapeHtml(c.deck || "General") + '</span><span>' + (c.mastered ? "Mastered" : "In review") + '</span></div>' +
+            '<div class="fc-face">' + escapeHtml(c.flipped ? c.back : c.front) + '</div>' +
+            '<div class="fc-actions">' +
+            '<button type="button" class="btn btn-sm btn-outline fc-flip" data-idx="' + i + '">' + (c.flipped ? "Show front" : "Flip card") + '</button>' +
+            '<button type="button" class="btn btn-sm btn-outline fc-master" data-idx="' + i + '">' + (c.mastered ? "Unmark" : "Mastered") + '</button>' +
+            '<button type="button" class="btn btn-sm btn-outline fc-del" data-idx="' + i + '">Delete</button>' +
+            '</div></article>';
+        }).join("");
+        grid.querySelectorAll(".fc-flip").forEach(function (b) {
+          b.onclick = function () {
+            var arr = loadFlashcards();
+            var idx = parseInt(b.dataset.idx, 10);
+            if (arr[idx]) { arr[idx].flipped = !arr[idx].flipped; saveFlashcards(arr); renderFlashcards(); }
+          };
+        });
+        grid.querySelectorAll(".fc-master").forEach(function (b) {
+          b.onclick = function () {
+            var arr = loadFlashcards();
+            var idx = parseInt(b.dataset.idx, 10);
+            if (arr[idx]) { arr[idx].mastered = !arr[idx].mastered; saveFlashcards(arr); renderFlashcards(); }
+          };
+        });
+        grid.querySelectorAll(".fc-del").forEach(function (b) {
+          b.onclick = function () {
+            var arr = loadFlashcards();
+            arr.splice(parseInt(b.dataset.idx, 10), 1);
+            saveFlashcards(arr);
+            renderFlashcards();
+          };
+        });
+      }
+      document.getElementById("fcAddBtn").onclick = function () {
+        var front = document.getElementById("fcFront").value.trim();
+        var back = document.getElementById("fcBack").value.trim();
+        var deck = document.getElementById("fcDeck").value.trim() || "General";
+        if (!front || !back) return toast("Enter both front and back text", "error");
+        var arr = loadFlashcards();
+        arr.unshift({ id: "fc_" + Date.now(), deck: deck, front: front, back: back, mastered: false, flipped: false });
+        saveFlashcards(arr);
+        document.getElementById("fcFront").value = "";
+        document.getElementById("fcBack").value = "";
+        toast("Flashcard saved", "success");
+        renderFlashcards();
+      };
+      renderFlashcards();
+
+      // Focus timer logic
+      function paintTimer() {
+        var clock = document.getElementById("focusClock");
+        var lbl = document.getElementById("focusLabel");
+        var toggle = document.getElementById("focusToggleBtn");
+        if (!clock) return;
+        var m = Math.floor(timerSeconds / 60);
+        var s = timerSeconds % 60;
+        clock.textContent = String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+        if (lbl) lbl.textContent = timerMode === "focus" ? "Deep work session" : timerMode === "short" ? "Short reset break" : "Long restorative break";
+        if (toggle) toggle.textContent = timerRunning ? "Pause" : "Start";
+      }
+      document.querySelectorAll("#studyTabFocus [data-fmode]").forEach(function (btn) {
+        btn.onclick = function () {
+          clearInterval(timerInterval); timerRunning = false;
+          timerMode = btn.getAttribute("data-fmode");
+          timerSeconds = parseInt(btn.getAttribute("data-mins"), 10) * 60;
+          document.querySelectorAll("#studyTabFocus [data-fmode]").forEach(function (b) { b.classList.toggle("active", b === btn); });
+          paintTimer();
+        };
+      });
+      document.getElementById("focusToggleBtn").onclick = function () {
+        if (timerRunning) {
+          clearInterval(timerInterval);
+          timerRunning = false;
+          paintTimer();
+          return;
+        }
+        timerRunning = true;
+        paintTimer();
+        timerInterval = setInterval(function () {
+          if (!document.getElementById("focusClock")) { clearInterval(timerInterval); return; }
+          if (timerSeconds > 0) {
+            timerSeconds -= 1;
+            paintTimer();
+          } else {
+            clearInterval(timerInterval);
+            timerRunning = false;
+            paintTimer();
+            toast("Session complete. Take a quick stretch.", "success");
+          }
+        }, 1000);
+      };
+      document.getElementById("focusResetBtn").onclick = function () {
+        clearInterval(timerInterval); timerRunning = false;
+        timerSeconds = (timerMode === "short" ? 5 : timerMode === "long" ? 15 : 25) * 60;
+        paintTimer();
+      };
+
+      // Quick notes logic
+      var notesArea = document.getElementById("quickNotesArea");
+      var notesStatus = document.getElementById("quickNotesStatus");
+      try { notesArea.value = localStorage.getItem(notesKey) || ""; } catch (e) {}
+      var notesTimer = null;
+      notesArea.oninput = function () {
+        if (notesStatus) notesStatus.textContent = "Saving…";
+        clearTimeout(notesTimer);
+        notesTimer = setTimeout(function () {
+          try { localStorage.setItem(notesKey, notesArea.value); } catch (e) {}
+          if (notesStatus) notesStatus.textContent = "Saved locally";
+        }, 250);
+      };
+
+      // Resources logic
       document.getElementById("btnNewResource").onclick = function () {
         if (isFeatureEnabled("uploads_resources") === false) {
           toast("Study Hub uploads are temporarily disabled by the platform admin", "error");
@@ -2501,6 +2990,7 @@ if (blocked) {
       };
       document.getElementById("cancelResource").onclick = function () { document.getElementById("resourceForm").style.display = "none"; };
       document.getElementById("rSearchBtn").onclick = function () { loadResourcesList(); };
+      document.getElementById("rSearch").onkeydown = function (e) { if (e.key === "Enter") loadResourcesList(); };
       var activeRType = "all";
       document.querySelectorAll("#resourceTypeFilters .chip").forEach(function (chip) {
         chip.onclick = function () {
@@ -2519,6 +3009,7 @@ if (blocked) {
         btn.disabled = true; btn.classList.add("is-loading");
         try {
           var fileUrl = document.getElementById("rLink").value.trim() || null;
+          if (fileUrl && safeUrl(fileUrl, "") === "") throw new Error("Enter a valid http(s) link");
           var fileType = null, fileSize = null, mime = null;
           var file = document.getElementById("rFile").files && document.getElementById("rFile").files[0];
           if (file) {
@@ -2542,33 +3033,35 @@ if (blocked) {
         finally { btn.disabled = false; btn.classList.remove("is-loading"); }
       };
       applyUploadFlagsIn(contentArea);
+      window.__studecoRefreshStudy = loadResourcesList;
       loadResourcesList();
 
       async function loadResourcesList() {
         var list = document.getElementById("resourcesList");
+        if (!list) return;
         list.innerHTML = '<div class="empty-state">Loading…</div>';
         try {
           var resources = await StudeCoDB.getResources({
             search: document.getElementById("rSearch").value.trim() || null,
-            subject: document.getElementById("rFilterSubject").value.trim() || null
+            subject: document.getElementById("rFilterSubject").value.trim() || null,
+            resourceType: activeRType !== "all" ? activeRType : null
           });
           if (!resources.length) {
-            list.innerHTML = '<div class="empty-state"><p>No resources yet. Upload notes or past papers for your campus.</p></div>';
+            list.innerHTML = '<div class="empty-state"><p>No resources match this filter yet.</p></div>';
             return;
           }
           list.innerHTML = resources.map(function (r) {
-            var link = r.file_url
-              ? '<a class="btn btn-sm btn-outline" href="' + escapeHtml(r.file_url) + '" target="_blank" rel="noopener">Open / Download</a>'
-              : '';
+            var safeLink = r.file_url ? safeUrl(r.file_url, "") : "";
+            var link = safeLink
+              ? '<a class="btn btn-sm btn-outline" href="' + escapeHtml(safeLink) + '" target="_blank" rel="noopener">Open / Download</a>'
+              : "";
             var isOwner = r.uploader_id === user.id || r.uploader?.id === user.id;
-            return '<div class="resource-card" style="margin-bottom:0.75rem;display:flex;gap:0.75rem;align-items:flex-start">' +
-              '<div class="resource-icon">📄</div><div style="flex:1">' +
+            var metaParts = [r.subject, r.resource_type ? String(r.resource_type).replace(/_/g, " ") : "", "By " + (r.uploader?.full_name || "Student"), timeAgo(r.created_at)].filter(Boolean);
+            return '<div class="resource-card"><div class="resource-body">' +
               "<strong>" + escapeHtml(r.title) + "</strong>" +
-              (r.subject ? ' <span class="badge badge-free">' + escapeHtml(r.subject) + "</span>" : "") +
-              (r.resource_type ? ' <span style="color:var(--text-muted);font-size:0.8rem">' + escapeHtml(r.resource_type) + "</span>" : "") +
-              '<p style="font-size:0.9rem;color:var(--text-muted);margin:0.35rem 0">' + escapeHtml(r.description || "") + "</p>" +
-              '<p style="font-size:0.8rem;color:var(--text-muted)">By ' + escapeHtml(r.uploader?.full_name || "Student") + " · " + timeAgo(r.created_at) + "</p>" +
-              '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.5rem">' + link +
+              '<p class="meta-line">' + metaParts.map(escapeHtml).join(" · ") + "</p>" +
+              '<p style="font-size:0.9rem;color:var(--text-muted);margin:0.4rem 0 0">' + escapeHtml(r.description || "") + "</p>" +
+              '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem">' + link +
               '<button type="button" class="btn btn-sm btn-outline res-bm" data-id="' + r.id + '">Save</button>' +
               '<button type="button" class="btn btn-sm btn-outline res-report" data-id="' + r.id + '">Report</button>' +
               (isOwner ? '<button type="button" class="btn btn-sm btn-outline res-del" data-id="' + r.id + '">Delete</button>' : "") +
@@ -2580,7 +3073,7 @@ if (blocked) {
                 var on = await StudeCoDB.toggleResourceBookmark(b.dataset.id);
                 toast(on ? "Saved" : "Removed from saved", "success");
                 b.textContent = on ? "Saved" : "Save";
-              } catch (e) { toast(e.message || "Requires schema v7", "error"); }
+              } catch (e) { toast(e.message || "Could not update bookmark", "error"); }
             };
           });
           list.querySelectorAll(".res-report").forEach(function (b) {
@@ -2619,15 +3112,21 @@ if (blocked) {
         " peers. Safe, local, student-only listings.</p></div>" +
         '<div class="card" style="margin-bottom:1.25rem"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">' +
         "<div><h2 style=\"font-size:1.1rem;margin:0\">Listings</h2></div>" +
-        '<button class="btn btn-primary btn-sm" id="btnNewListing">+ New listing</button></div>' +
+        '<button class="btn btn-primary btn-sm" id="btnNewListing" type="button">+ New listing</button></div>' +
+        '<div class="group-search-bar" style="margin-top:0.9rem">' +
+        '<input id="lSearch" placeholder="Search textbooks, electronics, lab coats…">' +
+        '<select id="lCatFilter" style="max-width:170px"><option value="all">All categories</option><option value="books">Books</option><option value="electronics">Electronics</option><option value="clothing">Clothing</option><option value="stationery">Stationery</option><option value="housing">Housing</option><option value="other">Other</option></select>' +
+        '<button class="btn btn-outline btn-sm" type="button" id="lSearchBtn">Search</button></div>' +
         '<div id="listingForm" class="friendly-form" style="display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)">' +
         '<div class="form-row"><div class="form-group"><label>Title</label><input id="lTitle" placeholder="e.g. Lab coat size M"></div>' +
         '<div class="form-group"><label>Price (MWK)</label><input id="lPrice" type="number" min="0" value="0"></div></div>' +
         '<div class="form-group"><label>Description</label><textarea id="lDesc" rows="3" placeholder="Condition, pickup location, extras…"></textarea></div>' +
-        '<div class="form-row"><div class="form-group"><label>Type</label><select id="lType"><option value="sale">For sale</option><option value="rent">For rent</option><option value="loan">Loan</option><option value="free">Free</option></select></div>' +
-        '<div class="form-group"><label>Condition</label><select id="lCond"><option value="new">New</option><option value="good" selected>Good</option><option value="fair">Fair</option></select></div></div>' +
-        '<div class="form-group"><label>Visibility</label><select id="lVis"><option value="institution">Institution</option><option value="public">Public</option><option value="programme">Programme</option></select></div>' +
-        '<button class="btn btn-primary btn-sm" id="submitListing">Publish listing</button> <button class="btn btn-outline btn-sm" id="cancelListing">Cancel</button></div></div>' +
+        '<div class="form-row"><div class="form-group"><label>Category</label><select id="lCategory"><option value="books">Books</option><option value="electronics">Electronics</option><option value="clothing">Clothing</option><option value="stationery">Stationery</option><option value="housing">Housing</option><option value="other" selected>Other</option></select></div>' +
+        '<div class="form-group"><label>Type</label><select id="lType"><option value="sale">For sale</option><option value="rent">For rent</option><option value="loan">Loan</option><option value="free">Free</option></select></div></div>' +
+        '<div class="form-row"><div class="form-group"><label>Condition</label><select id="lCond"><option value="new">New</option><option value="good" selected>Good</option><option value="fair">Fair</option></select></div>' +
+        '<div class="form-group"><label>Visibility</label><select id="lVis"><option value="institution">Institution</option><option value="public">Public</option><option value="programme">Programme</option></select></div></div>' +
+        '<div class="form-group"><label>Photo (optional)</label><input type="file" id="lImage" accept="image/*"></div>' +
+        '<button class="btn btn-primary btn-sm" id="submitListing" type="button">Publish listing</button> <button class="btn btn-outline btn-sm" id="cancelListing" type="button">Cancel</button></div></div>' +
         '<div class="group-type-filters" id="listingFilters">' +
         '<button type="button" class="chip active" data-lstatus="available">Available</button>' +
         '<button type="button" class="chip" data-lstatus="all">All</button>' +
@@ -2635,8 +3134,11 @@ if (blocked) {
         '<button type="button" class="chip" data-ltype="sale">Sale</button>' +
         '<button type="button" class="chip" data-ltype="rent">Rent</button>' +
         '<button type="button" class="chip" data-ltype="free">Free</button></div>' +
-        '<p class="tool-safety-note">Tip: Meet in public campus areas. Never share bank OTPs. Report suspicious listings.</p>' +
+        '<p class="tool-safety-note">Meet in public campus areas. Never share bank OTPs. Report suspicious listings.</p>' +
         '<div id="listingsGrid" class="features-grid"><div class="empty-state">Loading…</div></div>';
+
+      var listingFilter = { status: "available", type: null };
+
       document.getElementById("btnNewListing").onclick = function () {
         if (isFeatureEnabled("allow_create_listing") === false) {
           toast("Creating listings is temporarily disabled by the platform admin", "error");
@@ -2648,89 +3150,111 @@ if (blocked) {
       document.getElementById("submitListing").onclick = async function () {
         var title = document.getElementById("lTitle").value.trim();
         if (!title) return toast("Title required", "error");
+        var btn = document.getElementById("submitListing");
+        btn.disabled = true; btn.classList.add("is-loading");
         try {
+          var imageUrl = null;
+          var file = document.getElementById("lImage").files && document.getElementById("lImage").files[0];
+          if (file && StudeCoDB.uploadListingImage) {
+            imageUrl = await StudeCoDB.uploadListingImage(file);
+          }
           await StudeCoDB.createListing({
-            title: title, description: document.getElementById("lDesc").value.trim(),
+            title: title,
+            description: document.getElementById("lDesc").value.trim(),
+            category: document.getElementById("lCategory").value,
             price: parseFloat(document.getElementById("lPrice").value) || 0,
             listing_type: document.getElementById("lType").value,
             condition: document.getElementById("lCond").value,
-            visibility: document.getElementById("lVis").value
+            visibility: document.getElementById("lVis").value,
+            image_url: imageUrl
           });
           toast("Listing published!", "success");
           renderMarketplace();
         } catch (e) { toast(e.message, "error"); }
+        finally { btn.disabled = false; btn.classList.remove("is-loading"); }
       };
-      var allListings = [];
-      var listingFilter = { status: "available", type: null };
-      async function paintListings() {
+
+      async function fetchAndPaintListings() {
         var grid = document.getElementById("listingsGrid");
         if (!grid) return;
-        var items = (allListings || []).filter(function (item) {
-          var st = item.status || "available";
-          if (listingFilter.status === "available" && st === "sold") return false;
-          if (listingFilter.status === "sold" && st !== "sold") return false;
-          if (listingFilter.type && (item.listing_type || item.type) !== listingFilter.type) return false;
-          return true;
-        });
-        if (!items.length) {
-          grid.innerHTML = '<div class="empty-state"><div class="icon">🛠️</div><p>No listings match these filters</p></div>';
-          return;
+        grid.innerHTML = '<div class="empty-state">Loading…</div>';
+        try {
+          var searchVal = (document.getElementById("lSearch") && document.getElementById("lSearch").value.trim()) || null;
+          var catVal = (document.getElementById("lCatFilter") && document.getElementById("lCatFilter").value) || "all";
+          var items = await StudeCoDB.getListings({
+            status: listingFilter.status,
+            category: catVal !== "all" ? catVal : null,
+            search: searchVal
+          });
+          items = (items || []).filter(function (item) {
+            if (listingFilter.type && (item.listing_type || item.type) !== listingFilter.type) return false;
+            return true;
+          });
+          if (!items.length) {
+            grid.innerHTML = '<div class="empty-state"><p>No listings match these filters</p></div>';
+            return;
+          }
+          grid.innerHTML = items.map(function (item) {
+            var sold = (item.status === "sold");
+            var safeImg = item.image_url ? safeUrl(item.image_url, "") : "";
+            var metaParts = [item.category, item.condition, item.listing_type, item.visibility].filter(Boolean);
+            return '<div class="listing-card' + (sold ? " is-sold" : "") + '">' +
+              (safeImg ? '<img class="listing-card-img" src="' + escapeHtml(safeImg) + '" alt="' + escapeHtml(item.title) + '" loading="lazy">' : '') +
+              '<div class="listing-card-body">' +
+              "<h3 style=\"font-size:1.05rem;margin-bottom:0.3rem\">" + escapeHtml(item.title) + "</h3>" +
+              '<div class="listing-price">' + (sold ? "Sold" : (item.listing_type === "free" ? "Free" : (Number(item.price).toLocaleString() + " MWK"))) + "</div>" +
+              '<p style="font-size:0.9rem;color:var(--text-muted);margin:0.45rem 0">' + escapeHtml(item.description || "") + "</p>" +
+              '<p class="meta-line">' + metaParts.map(escapeHtml).join(" · ") + "</p>" +
+              '<div style="display:flex;align-items:center;gap:0.5rem;margin-top:0.75rem">' + avatarHtml(item.seller && item.seller.avatar_url, item.seller && item.seller.full_name, "sm") +
+              '<span style="font-size:0.85rem">' + escapeHtml((item.seller && item.seller.full_name) || "Seller") + "</span></div>" +
+              '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem">' +
+              (sold ? "" : (item.seller_id === user.id
+                ? '<button class="btn btn-sm btn-outline" style="flex:1" onclick="markSold(\'' + item.id + '\')">Mark sold</button>'
+                : '<button class="btn btn-sm btn-primary listing-contact" style="flex:1" data-seller="' + escapeHtml(item.seller_id || "") + '" data-title="' + escapeHtml(item.title || "") + '">Contact seller</button>')) +
+              (item.seller_id !== user.id
+                ? '<button type="button" class="btn btn-sm btn-outline listing-report" data-id="' + item.id + '">Report</button>'
+                : "") +
+              "</div></div></div>";
+          }).join("");
+          grid.querySelectorAll(".listing-contact").forEach(function (btn) {
+            btn.onclick = function () {
+              contactSeller(btn.getAttribute("data-seller"), btn.getAttribute("data-title") || "your listing");
+            };
+          });
+          grid.querySelectorAll(".listing-report").forEach(function (btn) {
+            btn.onclick = async function () {
+              var reason = prompt("Why are you reporting this listing?");
+              if (!reason || !String(reason).trim()) return;
+              try {
+                await StudeCoDB.submitReport({ targetType: "listing", targetId: btn.dataset.id, reason: String(reason).trim() });
+                toast("Report submitted. Thank you.", "success");
+              } catch (e) { toast(e.message || "Could not submit report", "error"); }
+            };
+          });
+        } catch (e) {
+          grid.innerHTML = '<div class="empty-state"><p>Could not load listings</p></div>';
         }
-        grid.innerHTML = items.map(function (item) {
-          var sold = (item.status === "sold");
-          return '<div class="listing-card' + (sold ? " is-sold" : "") + '"><div class="listing-card-body">' +
-            "<h3 style=\"font-size:1.05rem;margin-bottom:0.35rem\">" + escapeHtml(item.title) + "</h3>" +
-            '<div class="listing-price">' + (sold ? "Sold" : (item.listing_type === "free" ? "Free" : (Number(item.price).toLocaleString() + " MWK"))) + "</div>" +
-            '<p style="font-size:0.9rem;color:var(--text-muted);margin:0.5rem 0">' + escapeHtml(item.description || "") + "</p>" +
-            '<p style="font-size:0.8rem;color:var(--text-muted)">' + escapeHtml(item.condition || "") + " · " + escapeHtml(item.listing_type || "") + " · " + escapeHtml(item.visibility || "") + "</p>" +
-            '<div style="display:flex;align-items:center;gap:0.5rem;margin-top:0.75rem">' + avatarHtml(item.seller && item.seller.avatar_url, item.seller && item.seller.full_name, "sm") +
-            '<span style="font-size:0.85rem">' + escapeHtml((item.seller && item.seller.full_name) || "Seller") + "</span></div>" +
-            '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem">' +
-            (sold ? "" : (item.seller_id === user.id
-              ? '<button class="btn btn-sm btn-outline" style="flex:1" onclick="markSold(\'' + item.id + '\')">Mark sold</button>'
-              : '<button class="btn btn-sm btn-primary listing-contact" style="flex:1" data-seller="' + escapeHtml(item.seller_id || "") + '" data-title="' + escapeHtml(item.title || "") + '">Contact seller</button>')) +
-            (item.seller_id !== user.id
-              ? '<button type="button" class="btn btn-sm btn-outline listing-report" data-id="' + item.id + '">Report</button>'
-              : "") +
-            "</div></div></div>";
-        }).join("");
-        grid.querySelectorAll(".listing-contact").forEach(function (btn) {
-          btn.onclick = function () {
-            contactSeller(btn.getAttribute("data-seller"), btn.getAttribute("data-title") || "your listing");
-          };
-        });
-        grid.querySelectorAll(".listing-report").forEach(function (btn) {
-          btn.onclick = async function () {
-            var reason = prompt("Why are you reporting this listing?");
-            if (!reason || !String(reason).trim()) return;
-            try {
-              await StudeCoDB.submitReport({ targetType: "listing", targetId: btn.dataset.id, reason: String(reason).trim() });
-              toast("Report submitted. Thank you.", "success");
-            } catch (e) { toast(e.message || "Could not submit report", "error"); }
-          };
-        });
       }
-      try {
-        allListings = await StudeCoDB.getListings();
-        paintListings();
-        document.querySelectorAll("#listingFilters .chip").forEach(function (chip) {
-          chip.onclick = function () {
-            var st = chip.getAttribute("data-lstatus");
-            var tp = chip.getAttribute("data-ltype");
-            if (st) { listingFilter.status = st; listingFilter.type = null; }
-            if (tp) { listingFilter.type = tp; listingFilter.status = "all"; }
-            document.querySelectorAll("#listingFilters .chip").forEach(function (c) {
-              var active = false;
-              if (st && c.getAttribute("data-lstatus") === st) active = true;
-              if (tp && c.getAttribute("data-ltype") === tp) active = true;
-              c.classList.toggle("active", active);
-            });
-            paintListings();
-          };
-        });
-      } catch (e) {
-        document.getElementById("listingsGrid").innerHTML = '<div class="empty-state"><p>Could not load listings</p></div>';
-      }
+      document.getElementById("lSearchBtn").onclick = fetchAndPaintListings;
+      document.getElementById("lCatFilter").onchange = fetchAndPaintListings;
+      document.getElementById("lSearch").onkeydown = function (e) { if (e.key === "Enter") fetchAndPaintListings(); };
+      document.querySelectorAll("#listingFilters .chip").forEach(function (chip) {
+        chip.onclick = function () {
+          var st = chip.getAttribute("data-lstatus");
+          var tp = chip.getAttribute("data-ltype");
+          if (st) { listingFilter.status = st; listingFilter.type = null; }
+          if (tp) { listingFilter.type = tp; listingFilter.status = "all"; }
+          document.querySelectorAll("#listingFilters .chip").forEach(function (c) {
+            var active = false;
+            if (st && c.getAttribute("data-lstatus") === st) active = true;
+            if (tp && c.getAttribute("data-ltype") === tp) active = true;
+            c.classList.toggle("active", active);
+          });
+          fetchAndPaintListings();
+        };
+      });
+      window.__studecoRefreshMarketplace = fetchAndPaintListings;
+      fetchAndPaintListings();
     }
     window.markSold = async function (id) {
       try { await StudeCoDB.updateListingStatus(id, "sold"); toast("Updated", "success"); renderMarketplace(); }
@@ -2756,42 +3280,53 @@ if (blocked) {
         return;
       }
       var canPostOpp = isFeatureEnabled("opportunity_user_posts") !== false && isFeatureEnabled("opportunities") !== false;
+      var savedOnly = false;
       pageTitle.textContent = "Opportunities";
       contentArea.innerHTML =
-        '<div class="page-hero-card"><h2>Opportunities</h2><p>Scholarships, internships, events and research — matched to your campus. Students can post when the admin flag allows it.</p></div>' +
+        '<div class="page-hero-card"><h2>Opportunities</h2><p>Scholarships, internships, events and research — matched to your campus.</p></div>' +
         '<div class="card" style="margin-bottom:1.25rem">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">' +
-        '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center">' +
+        '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;flex:1;min-width:240px">' +
+        '<input id="oppSearch" placeholder="Search title or keyword…" style="flex:1;min-width:160px;max-width:260px">' +
         '<select id="oppCat"><option value="">All categories</option><option value="scholarship">Scholarships</option><option value="internship">Internships</option><option value="job">Jobs</option><option value="competition">Competitions</option><option value="event">Events</option><option value="research">Research</option></select>' +
+        '<button class="btn btn-outline btn-sm" type="button" id="oppSavedToggle">Saved only</button>' +
         '<button class="btn btn-outline btn-sm" type="button" id="oppFilter">Filter</button></div>' +
         '<button class="btn btn-primary btn-sm" type="button" id="btnNewOpp">+ Post opportunity</button></div>' +
         '<div id="oppForm" class="friendly-form" style="display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)">' +
-        '<div class="form-group"><label>Title</label><input id="oppTitle" placeholder="e.g. National Bank internship 2026"></div>' +
-        '<div class="form-group"><label>Category</label><select id="oppNewCat"><option value="scholarship">Scholarship</option><option value="internship">Internship</option><option value="job">Job</option><option value="competition">Competition</option><option value="event">Event</option><option value="research">Research</option><option value="other">Other</option></select></div>' +
+        '<div class="form-row"><div class="form-group"><label>Title</label><input id="oppTitle" placeholder="e.g. National Bank internship 2026"></div>' +
+        '<div class="form-group"><label>Category</label><select id="oppNewCat"><option value="scholarship">Scholarship</option><option value="internship">Internship</option><option value="job">Job</option><option value="competition">Competition</option><option value="event">Event</option><option value="research">Research</option><option value="other">Other</option></select></div></div>' +
         '<div class="form-group"><label>Description</label><textarea id="oppDesc" rows="3" placeholder="Eligibility, benefits, how to apply…"></textarea></div>' +
         '<div class="form-row"><div class="form-group"><label>Link</label><input id="oppLink" placeholder="https://…"></div>' +
         '<div class="form-group"><label>Deadline</label><input id="oppDeadline" type="date"></div></div>' +
         '<button class="btn btn-primary btn-sm" type="button" id="submitOpp">Publish</button> <button class="btn btn-outline btn-sm" type="button" id="cancelOpp">Cancel</button></div></div>' +
         '<div id="oppList" class="features-grid"><div class="empty-state">Loading…</div></div>';
-      document.getElementById("oppFilter").onclick = function () { loadOpps(); };
+
+      document.getElementById("oppFilter").onclick = loadOpps;
+      document.getElementById("oppCat").onchange = loadOpps;
+      document.getElementById("oppSearch").onkeydown = function (e) { if (e.key === "Enter") loadOpps(); };
+      document.getElementById("oppSavedToggle").onclick = function () {
+        savedOnly = !savedOnly;
+        this.classList.toggle("active", savedOnly);
+        this.textContent = savedOnly ? "Showing saved" : "Saved only";
+        loadOpps();
+      };
       var btnNewOpp = document.getElementById("btnNewOpp");
       if (btnNewOpp) {
-        if (typeof canPostOpp !== "undefined" && !canPostOpp) {
-          btnNewOpp.style.display = "none";
-        } else {
-          btnNewOpp.onclick = function () { document.getElementById("oppForm").style.display = "block"; };
-        }
+        if (!canPostOpp) btnNewOpp.style.display = "none";
+        else btnNewOpp.onclick = function () { document.getElementById("oppForm").style.display = "block"; };
       }
       document.getElementById("cancelOpp").onclick = function () { document.getElementById("oppForm").style.display = "none"; };
       document.getElementById("submitOpp").onclick = async function () {
         var title = document.getElementById("oppTitle").value.trim();
         if (!title) return toast("Title required", "error");
+        var rawLink = document.getElementById("oppLink").value.trim();
+        if (rawLink && safeUrl(rawLink, "") === "") return toast("Enter a valid http(s) link", "error");
         try {
           await StudeCoDB.createOpportunity({
             title: title,
             description: document.getElementById("oppDesc").value.trim(),
             category: document.getElementById("oppNewCat").value,
-            link_url: document.getElementById("oppLink").value.trim() || null,
+            link_url: rawLink || null,
             deadline: document.getElementById("oppDeadline").value || null
           });
           toast("Opportunity published", "success");
@@ -2799,25 +3334,48 @@ if (blocked) {
           loadOpps();
         } catch (e) { toast(e.message, "error"); }
       };
+      window.__studecoRefreshOpportunities = loadOpps;
       loadOpps();
+
       async function loadOpps() {
         var list = document.getElementById("oppList");
+        if (!list) return;
         list.innerHTML = '<div class="empty-state">Loading…</div>';
         try {
           var cat = document.getElementById("oppCat").value || null;
+          var q = (document.getElementById("oppSearch").value || "").trim().toLowerCase();
           var opps = await StudeCoDB.getOpportunities({ category: cat });
           var saved = {};
           try { saved = await StudeCoDB.getSavedOpportunityIds(); } catch (e) {}
-          if (!opps.length) { list.innerHTML = '<div class="empty-state"><p>No opportunities listed yet — be the first to post one.</p></div>'; return; }
+          opps = (opps || []).filter(function (o) {
+            if (savedOnly && !saved[o.id]) return false;
+            if (q && ((o.title || "") + " " + (o.description || "")).toLowerCase().indexOf(q) < 0) return false;
+            return true;
+          });
+          if (!opps.length) {
+            list.innerHTML = '<div class="empty-state"><p>' + (savedOnly ? "No saved opportunities yet." : "No opportunities match your filters.") + "</p></div>";
+            return;
+          }
           list.innerHTML = opps.map(function (o) {
             var isSaved = !!saved[o.id];
-            var link = o.link || o.link_url || "";
-            return '<div class="feature-card"><div class="feature-icon">' + (o.category === "scholarship" ? "🎓" : o.category === "research" ? "🔬" : o.category === "job" ? "💼" : "📅") + "</div>" +
+            var link = safeUrl(o.link || o.link_url || "", "");
+            var deadlineHtml = "";
+            if (o.deadline) {
+              var cls = "";
+              var note = "Deadline: " + o.deadline;
+              try {
+                var days = Math.ceil((new Date(o.deadline) - new Date()) / 86400000);
+                if (days < 0) { cls = " expired"; note = "Closed · " + o.deadline; }
+                else if (days <= 7) { cls = " soon"; note = "Closing in " + days + " day" + (days === 1 ? "" : "s") + " · " + o.deadline; }
+              } catch (eD) {}
+              deadlineHtml = '<p class="opp-deadline' + cls + '">' + escapeHtml(note) + "</p>";
+            }
+            return '<div class="feature-card">' +
+              '<span class="meta-kicker">' + escapeHtml(String(o.category || "opportunity").replace(/_/g, " ")) + "</span>" +
               "<h3>" + escapeHtml(o.title) + "</h3><p>" + escapeHtml(o.description || "") + "</p>" +
-              (function(){ var d=o.deadline; if(!d) return ""; var urgent=""; try { var dt=new Date(d); var days=(dt-new Date())/86400000; if(days<0) urgent=" expired"; else if(days<=7) urgent=" soon"; } catch(e){} return '<p class="opp-deadline'+urgent+'">Deadline: ' + escapeHtml(String(d)) + "</p>"; })() +
+              deadlineHtml +
               '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;align-items:center">' +
-              '<span class="badge badge-free">' + escapeHtml(o.category || "opportunity") + "</span>" +
-              (link ? '<a class="btn btn-sm btn-outline" href="' + escapeHtml(link) + '" target="_blank" rel="noopener">Apply / Info</a>' : "") +
+              (link ? '<a class="btn btn-sm btn-primary" href="' + escapeHtml(link) + '" target="_blank" rel="noopener">Apply / Info</a>' : "") +
               '<button type="button" class="btn btn-sm btn-outline opp-save" data-id="' + o.id + '">' + (isSaved ? "Saved" : "Save") + "</button>" +
               "</div></div>";
           }).join("");
@@ -2827,7 +3385,7 @@ if (blocked) {
                 var on = await StudeCoDB.toggleSaveOpportunity(b.dataset.id);
                 toast(on ? "Saved" : "Removed", "success");
                 loadOpps();
-              } catch (e) { toast(e.message || "Requires schema v7", "error"); }
+              } catch (e) { toast(e.message || "Could not update saved state", "error"); }
             };
           });
         } catch (e) {
@@ -2844,16 +3402,32 @@ if (blocked) {
         renderModuleDisabled("Planner", "Planner is temporarily disabled by the platform admin.");
         return;
       }
+      var uidKey = (user && user.id) ? user.id : "guest";
+      var ttKey = "studeco_timetable_" + uidKey;
+      var examKey = "studeco_exams_" + uidKey;
+      function readLocal(key) {
+        try { var v = JSON.parse(localStorage.getItem(key) || "[]"); return Array.isArray(v) ? v : []; }
+        catch (e) { return []; }
+      }
+      function writeLocal(key, val) {
+        try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+      }
+
       contentArea.innerHTML =
         '<div class="planner-shell">' +
-        '<div class="planner-hero">' +
-        '<div><h2>Your planner</h2><p>Track deadlines, priorities and daily wins. Deadline reminders and exam countdowns sync best in the Android app.</p></div></div>' +
+        '<div class="planner-hero"><div><h2>Your planner</h2><p>Tasks synced live with Android, plus your weekly timetable and exam countdowns.</p></div></div>' +
+        '<div class="segmented-tabs" id="plannerTabs" role="tablist">' +
+        '<button type="button" class="seg-tab active" data-ptab="tasks">Tasks</button>' +
+        '<button type="button" class="seg-tab" data-ptab="timetable">Timetable</button>' +
+        '<button type="button" class="seg-tab" data-ptab="exams">Exam countdowns</button>' +
+        '</div>' +
+        '<div id="plannerTabTasks">' +
         '<div id="plannerStats" class="planner-stats"></div>' +
         '<div class="planner-compose card">' +
         '<input id="taskTitle" placeholder="What do you need to get done?" class="planner-title-input">' +
         '<div class="planner-compose-row">' +
         '<input id="taskDue" type="date">' +
-        '<select id="taskPri"><option value="normal">Normal priority</option><option value="high">High priority</option><option value="low">Low priority</option></select>' +
+        '<select id="taskPri"><option value="medium" selected>Medium priority</option><option value="high">High priority</option><option value="low">Low priority</option></select>' +
         '<select id="taskCategory"><option value="general">General</option><option value="assignment">Assignment</option><option value="exam">Exam</option><option value="revision">Revision</option><option value="personal">Personal</option></select>' +
         '<button class="btn btn-primary" id="addTask" type="button">Add task</button></div>' +
         '<input id="taskNotes" placeholder="Optional notes" class="planner-notes-input" style="margin-top:0.5rem;width:100%"></div>' +
@@ -2861,7 +3435,110 @@ if (blocked) {
         '<section class="planner-col"><h3>Today</h3><div id="tasksToday" class="planner-list"></div></section>' +
         '<section class="planner-col"><h3>Upcoming</h3><div id="tasksUpcoming" class="planner-list"></div></section>' +
         '<section class="planner-col"><h3>Done</h3><div id="tasksDone" class="planner-list"></div></section>' +
-        '</div></div>';
+        '</div></div>' +
+        '<div id="plannerTabTimetable" style="display:none">' +
+        '<div class="card" style="margin-bottom:1rem">' +
+        '<div class="form-row"><div class="form-group"><label>Day</label><select id="ttDay"><option value="Monday">Monday</option><option value="Tuesday">Tuesday</option><option value="Wednesday">Wednesday</option><option value="Thursday">Thursday</option><option value="Friday">Friday</option><option value="Saturday">Saturday</option><option value="Sunday">Sunday</option></select></div>' +
+        '<div class="form-group"><label>Course / Subject</label><input id="ttCourse" placeholder="e.g. Data Structures"></div></div>' +
+        '<div class="form-row"><div class="form-group"><label>Start</label><input id="ttStart" type="time" value="08:00"></div>' +
+        '<div class="form-group"><label>End</label><input id="ttEnd" type="time" value="10:00"></div>' +
+        '<div class="form-group"><label>Room (optional)</label><input id="ttRoom" placeholder="e.g. LT 2"></div></div>' +
+        '<button type="button" class="btn btn-primary btn-sm" id="ttAddBtn">Add class</button></div>' +
+        '<div id="ttList" class="timetable-grid"></div></div>' +
+        '<div id="plannerTabExams" style="display:none">' +
+        '<div class="card" style="margin-bottom:1rem">' +
+        '<div class="form-row"><div class="form-group"><label>Exam title</label><input id="exTitle" placeholder="e.g. Organic Chemistry Final"></div>' +
+        '<div class="form-group"><label>Exam date</label><input id="exDate" type="date"></div></div>' +
+        '<div class="form-group"><label>Venue / notes (optional)</label><input id="exVenue" placeholder="e.g. Main Hall"></div>' +
+        '<button type="button" class="btn btn-primary btn-sm" id="exAddBtn">Add countdown</button></div>' +
+        '<div id="exList" class="exam-grid"></div></div>' +
+        '</div>';
+
+      document.querySelectorAll("#plannerTabs .seg-tab").forEach(function (tab) {
+        tab.onclick = function () {
+          var t = tab.getAttribute("data-ptab");
+          document.querySelectorAll("#plannerTabs .seg-tab").forEach(function (b) { b.classList.toggle("active", b === tab); });
+          document.getElementById("plannerTabTasks").style.display = t === "tasks" ? "block" : "none";
+          document.getElementById("plannerTabTimetable").style.display = t === "timetable" ? "block" : "none";
+          document.getElementById("plannerTabExams").style.display = t === "exams" ? "block" : "none";
+        };
+      });
+
+      function renderTimetable() {
+        var box = document.getElementById("ttList");
+        if (!box) return;
+        var entries = readLocal(ttKey);
+        if (!entries.length) { box.innerHTML = '<div class="empty-state"><p>No classes added yet.</p></div>'; return; }
+        var daysOrder = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+        box.innerHTML = daysOrder.map(function (day) {
+          var dayItems = entries.filter(function (e) { return e.day === day; }).sort(function (a, b) { return String(a.start).localeCompare(String(b.start)); });
+          if (!dayItems.length) return "";
+          return '<div class="tt-day-card"><h4>' + day + '</h4>' + dayItems.map(function (e) {
+            return '<div class="tt-slot"><span class="tt-time">' + escapeHtml(e.start) + '–' + escapeHtml(e.end) + '</span>' +
+              '<div class="tt-info"><strong>' + escapeHtml(e.course) + '</strong>' + (e.room ? '<span>' + escapeHtml(e.room) + '</span>' : '') + '</div>' +
+              '<button type="button" class="task-del tt-del" data-id="' + escapeHtml(e.id) + '" title="Remove">✕</button></div>';
+          }).join("") + '</div>';
+        }).join("");
+        box.querySelectorAll(".tt-del").forEach(function (b) {
+          b.onclick = function () {
+            writeLocal(ttKey, readLocal(ttKey).filter(function (e) { return e.id !== b.dataset.id; }));
+            renderTimetable();
+          };
+        });
+      }
+      document.getElementById("ttAddBtn").onclick = function () {
+        var course = document.getElementById("ttCourse").value.trim();
+        if (!course) return toast("Enter a course name", "error");
+        var arr = readLocal(ttKey);
+        arr.push({
+          id: "tt_" + Date.now(),
+          day: document.getElementById("ttDay").value,
+          course: course,
+          start: document.getElementById("ttStart").value || "08:00",
+          end: document.getElementById("ttEnd").value || "10:00",
+          room: document.getElementById("ttRoom").value.trim()
+        });
+        writeLocal(ttKey, arr);
+        document.getElementById("ttCourse").value = "";
+        document.getElementById("ttRoom").value = "";
+        renderTimetable();
+      };
+      renderTimetable();
+
+      function renderExams() {
+        var box = document.getElementById("exList");
+        if (!box) return;
+        var items = readLocal(examKey).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+        if (!items.length) { box.innerHTML = '<div class="empty-state"><p>Add your upcoming exam dates to see live countdowns.</p></div>'; return; }
+        box.innerHTML = items.map(function (ex) {
+          var days = Math.ceil((new Date(ex.date) - new Date()) / 86400000);
+          var label = days < 0 ? "Completed" : days === 0 ? "Today" : days + (days === 1 ? " day left" : " days left");
+          return '<article class="exam-card' + (days >= 0 && days <= 7 ? " is-soon" : "") + '">' +
+            '<div class="exam-count">' + escapeHtml(label) + '</div>' +
+            '<strong>' + escapeHtml(ex.title) + '</strong>' +
+            '<p class="meta-line">' + escapeHtml(ex.date) + (ex.venue ? (" · " + escapeHtml(ex.venue)) : "") + '</p>' +
+            '<button type="button" class="btn btn-sm btn-outline ex-del" data-id="' + escapeHtml(ex.id) + '" style="margin-top:0.5rem">Remove</button></article>';
+        }).join("");
+        box.querySelectorAll(".ex-del").forEach(function (b) {
+          b.onclick = function () {
+            writeLocal(examKey, readLocal(examKey).filter(function (e) { return e.id !== b.dataset.id; }));
+            renderExams();
+          };
+        });
+      }
+      document.getElementById("exAddBtn").onclick = function () {
+        var title = document.getElementById("exTitle").value.trim();
+        var date = document.getElementById("exDate").value;
+        if (!title || !date) return toast("Enter both exam title and date", "error");
+        var arr = readLocal(examKey);
+        arr.push({ id: "ex_" + Date.now(), title: title, date: date, venue: document.getElementById("exVenue").value.trim() });
+        writeLocal(examKey, arr);
+        document.getElementById("exTitle").value = "";
+        document.getElementById("exVenue").value = "";
+        renderExams();
+      };
+      renderExams();
+
       document.getElementById("addTask").onclick = async function () {
         var title = document.getElementById("taskTitle").value.trim();
         if (!title) return toast("Enter a task", "error");
@@ -2882,6 +3559,7 @@ if (blocked) {
       document.getElementById("taskTitle").onkeydown = function (e) {
         if (e.key === "Enter") document.getElementById("addTask").click();
       };
+      window.__studecoRefreshPlanner = loadTasks;
       loadTasks();
     }
     async function loadTasks() {
@@ -2903,15 +3581,14 @@ if (blocked) {
           else groups.upcoming.push(t);
         });
         function card(t) {
-          var pri = t.priority || "normal";
+          var pri = (t.priority === "normal" || !t.priority) ? "medium" : t.priority;
           return '<article class="task-card pri-' + escapeHtml(pri) + (t.completed ? " is-done" : "") + '">' +
             '<label class="task-check"><input type="checkbox" ' + (t.completed ? "checked" : "") + ' data-toggle="' + t.id + '"><span></span></label>' +
             '<div class="task-body"><div class="task-title">' + escapeHtml(t.title) + "</div>" +
             '<div class="task-meta">' +
             (t.due_date ? '<span class="task-due">Due ' + escapeHtml(t.due_date) + "</span>" : '<span class="task-due">No due date</span>') +
-            (t.category && t.category !== "general" ? '<span class="task-badge">' + escapeHtml(t.category) + "</span>" : "") +
-            (pri === "high" ? '<span class="task-badge high">High</span>' : pri === "low" ? '<span class="task-badge low">Low</span>' : "") +
-            (t.notes ? '<span class="task-notes-preview" title="' + escapeHtml(t.notes) + '">Notes</span>' : "") +
+            (t.category && t.category !== "general" ? '<span class="meta-dot">· ' + escapeHtml(t.category) + "</span>" : "") +
+            '<span class="meta-dot pri-label-' + escapeHtml(pri) + '">· ' + escapeHtml(pri.charAt(0).toUpperCase() + pri.slice(1)) + '</span>' +
             '</div></div>' +
             '<button type="button" class="task-del" data-del="' + t.id + '" title="Delete">✕</button></article>';
         }
@@ -2941,7 +3618,7 @@ if (blocked) {
           btn.onclick = function () { deleteTask(btn.getAttribute("data-del")); };
         });
       } catch (e) {
-        todayEl.innerHTML = '<div class="planner-empty">Could not load tasks. Apply schema-v11 if the tasks table is missing.</div>';
+        todayEl.innerHTML = '<div class="planner-empty">Could not load tasks.</div>';
         upEl.innerHTML = doneEl.innerHTML = "";
       }
     }
@@ -3086,11 +3763,22 @@ if (blocked) {
     async function renderPostDetail() {
       pageTitle.textContent = "Post";
       var postId = resolvePostIdFromLocation();
+      var shareUrl = postId ? ("https://studeco.space/post/" + encodeURIComponent(postId)) : "";
+      var appUrl = postId ? ("studeco://post/" + encodeURIComponent(postId)) : "";
       contentArea.innerHTML =
         '<div class="post-detail-wrap">' +
-        '<div style="margin-bottom:0.75rem"><a href="dashboard" class="btn btn-sm btn-outline">← Back to feed</a></div>' +
+        '<div style="margin-bottom:0.75rem;display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap">' +
+        '<a href="dashboard" class="btn btn-sm btn-outline">← Back to feed</a>' +
+        (postId ? ('<div style="display:flex;gap:0.45rem;flex-wrap:wrap">' +
+          '<button type="button" class="btn btn-sm btn-outline" id="btnCopyPostLink">Copy link</button>' +
+          '<a class="btn btn-sm btn-primary" href="' + escapeHtml(appUrl) + '">Open in app</a>' +
+          '</div>') : '') +
+        '</div>' +
         '<div id="postDetailCard" class="card"><div class="empty-state"><p>Loading post…</p></div></div>' +
         '<div id="postDetailComments" class="card" style="margin-top:1rem;display:none"></div></div>';
+      document.getElementById("btnCopyPostLink")?.addEventListener("click", function () {
+        copyTextToClipboard(shareUrl, "Post link copied");
+      });
 
       if (!postId) {
         document.getElementById("postDetailCard").innerHTML =
@@ -3151,26 +3839,31 @@ if (blocked) {
       var messages = [];
       try { messages = JSON.parse(localStorage.getItem(historyKey) || "[]"); } catch (e) { messages = []; }
       if (!Array.isArray(messages)) messages = [];
+      var defaultSubject = (user && user.programme) ? String(user.programme).slice(0, 80) : ((user && user.educationLevel === "secondary") ? "Secondary studies" : "General");
+      var activeMode = "tutor";
 
       contentArea.innerHTML =
         '<div class="ai-shell">' +
         '<aside class="ai-sidebar">' +
-        '<div class="ai-sidebar-head"><h2>AI Tutor</h2><p>Academic help · answers should be verified</p></div>' +
+        '<div class="ai-sidebar-head"><h2>AI Tutor</h2><p id="aiQuotaText">Checking daily quota…</p></div>' +
+        '<div class="form-group" style="margin-bottom:0.65rem"><label for="aiSubject">Subject</label><input id="aiSubject" value="' + escapeHtml(defaultSubject) + '" placeholder="e.g. Calculus, Biology"></div>' +
+        '<div class="form-group" style="margin-bottom:0.75rem"><label for="aiMode">Mode</label><select id="aiMode"><option value="tutor">Tutor explanation</option><option value="quiz">Quiz &amp; practice</option><option value="summary">Concise summary</option></select></div>' +
         '<button type="button" class="btn btn-primary btn-sm" id="aiNewChat" style="width:100%;margin-bottom:0.75rem">+ New conversation</button>' +
         '<div class="ai-tools-label">Study tools</div>' +
         '<div class="ai-tools">' +
-        '<button type="button" class="ai-tool" data-prompt="Explain this concept in simple steps for a student: ">Explain a concept</button>' +
-        '<button type="button" class="ai-tool" data-prompt="Summarize the following study material into key points and a short revision checklist: ">Summarize material</button>' +
-        '<button type="button" class="ai-tool" data-prompt="Generate 5 revision questions with brief answers on: ">Revision questions</button>' +
-        '<button type="button" class="ai-tool" data-prompt="Create 5 multiple-choice questions with correct answers marked on: ">Multiple-choice quiz</button>' +
-        '<button type="button" class="ai-tool" data-prompt="Create flashcards (Q/A pairs) for: ">Flashcards</button>' +
-        '<button type="button" class="ai-tool" data-prompt="Build a 7-day study plan for: ">Study plan</button>' +
-        '<button type="button" class="ai-tool" data-prompt="Explain this calculation step by step: ">Explain calculation</button>' +
+        '<button type="button" class="ai-tool" data-mode="tutor" data-prompt="Explain this concept in simple steps for a student: ">Explain a concept</button>' +
+        '<button type="button" class="ai-tool" data-mode="summary" data-prompt="Summarize the following study material into key points and a short revision checklist: ">Summarize material</button>' +
+        '<button type="button" class="ai-tool" data-mode="quiz" data-prompt="Generate 5 revision questions with brief answers on: ">Revision questions</button>' +
+        '<button type="button" class="ai-tool" data-mode="quiz" data-prompt="Create 5 multiple-choice questions with correct answers marked on: ">Multiple-choice quiz</button>' +
+        '<button type="button" class="ai-tool" data-mode="summary" data-prompt="Create flashcards (Q/A pairs) for: ">Flashcards</button>' +
+        '<button type="button" class="ai-tool" data-mode="tutor" data-prompt="Build a 7-day study plan for: ">Study plan</button>' +
+        '<button type="button" class="ai-tool" data-mode="tutor" data-prompt="Explain this calculation step by step: ">Explain calculation</button>' +
         '</div>' +
         '<p class="ai-disclaimer">AI can make mistakes. Verify important answers with your notes, lecturers, or official sources.</p>' +
         '</aside>' +
         '<section class="ai-main">' +
         '<div id="aiMessages" class="ai-messages"></div>' +
+        '<div id="aiFollowUps" class="ai-followups" hidden></div>' +
         '<div id="aiStatus" class="ai-status" hidden></div>' +
         '<div class="ai-composer">' +
         '<textarea id="aiInput" rows="2" placeholder="Ask a study question…" maxlength="4000"></textarea>' +
@@ -3181,17 +3874,50 @@ if (blocked) {
         try { localStorage.setItem(historyKey, JSON.stringify(messages.slice(-40))); } catch (e) {}
       }
 
-      function renderMessages() {
+      async function refreshQuota() {
+        var el = document.getElementById("aiQuotaText");
+        if (!el || !StudeCoDB.getAiQuota) return;
+        var q = await StudeCoDB.getAiQuota();
+        if (!q) {
+          el.textContent = "Academic help · verify important answers";
+          return;
+        }
+        var rem = typeof q.remaining === "number" ? q.remaining : (typeof q.remainingQuota === "number" ? q.remainingQuota : null);
+        var lim = typeof q.limit === "number" ? q.limit : (typeof q.dailyLimit === "number" ? q.dailyLimit : null);
+        if (rem != null && lim != null) el.textContent = rem + " of " + lim + " prompts left today";
+        else if (rem != null) el.textContent = rem + " prompts left today";
+        else el.textContent = "Academic help · verify important answers";
+      }
+      refreshQuota();
+
+      function renderFollowUps(items) {
+        var wrap = document.getElementById("aiFollowUps");
+        if (!wrap) return;
+        if (!Array.isArray(items) || !items.length) {
+          wrap.hidden = true;
+          wrap.innerHTML = "";
+          return;
+        }
+        wrap.hidden = false;
+        wrap.innerHTML = items.slice(0, 4).map(function (q) {
+          return '<button type="button" class="chip ai-followup-chip" data-q="' + escapeHtml(q) + '">' + escapeHtml(q) + '</button>';
+        }).join("");
+        wrap.querySelectorAll(".ai-followup-chip").forEach(function (b) {
+          b.onclick = function () { sendAI(b.getAttribute("data-q") || ""); };
+        });
+      }
+
+      function renderAiMessages() {
         var box = document.getElementById("aiMessages");
         if (!box) return;
         if (!messages.length) {
-          box.innerHTML = '<div class="ai-empty"><h3>Ask the Stude-Co AI Tutor</h3><p>Try a study tool on the left, or type a question about your course.</p></div>';
+          box.innerHTML = '<div class="ai-empty"><h3>Ask the Stude-Co AI Tutor</h3><p>Pick a mode and study tool on the left, or ask any question about your course.</p></div>';
           return;
         }
         box.innerHTML = messages.map(function (m, idx) {
           var mine = m.role === "user";
           return '<div class="ai-msg ' + (mine ? "mine" : "bot") + '" data-idx="' + idx + '">' +
-            '<div class="ai-msg-bubble ai-rich">' + (m.role === 'assistant' ? formatAiContent(m.content || '') : formatPostContent(m.content || '')) + "</div>" +
+            '<div class="ai-msg-bubble ai-rich">' + (m.role === "assistant" ? formatAiContent(m.content || "") : formatPostContent(m.content || "")) + "</div>" +
             '<div class="ai-msg-actions">' +
             (!mine ? '<button type="button" class="ai-copy" data-idx="' + idx + '">Copy</button>' : "") +
             (!mine && idx === messages.length - 1 ? '<button type="button" class="ai-regen" data-idx="' + idx + '">Regenerate</button>' : "") +
@@ -3200,12 +3926,11 @@ if (blocked) {
         box.querySelectorAll(".ai-copy").forEach(function (btn) {
           btn.onclick = function () {
             var m = messages[parseInt(btn.dataset.idx, 10)];
-            if (m && navigator.clipboard) navigator.clipboard.writeText(m.content || "").then(function () { toast("Copied", "success"); });
+            if (m) copyTextToClipboard(m.content || "", "Copied");
           };
         });
         box.querySelectorAll(".ai-regen").forEach(function (btn) {
           btn.onclick = function () {
-            // Remove last assistant message and resend last user message
             if (messages.length && messages[messages.length - 1].role === "assistant") messages.pop();
             var lastUser = null;
             for (var i = messages.length - 1; i >= 0; i--) {
@@ -3229,10 +3954,7 @@ if (blocked) {
 
       function apiBase() {
         var base = (cfg.API_BASE_URL || "").replace(/\/$/, "");
-        if (!base || base.indexOf("YOUR_BACKEND") >= 0) {
-          // allow relative same-origin proxy if configured later
-          return "";
-        }
+        if (!base || base.indexOf("YOUR_BACKEND") >= 0) return "";
         return base;
       }
 
@@ -3242,11 +3964,17 @@ if (blocked) {
         var status = document.getElementById("aiStatus");
         var sendBtn = document.getElementById("aiSend");
         var input = document.getElementById("aiInput");
+        var subjectEl = document.getElementById("aiSubject");
+        var modeEl = document.getElementById("aiMode");
+        if (modeEl) activeMode = modeEl.value || "tutor";
+        var subject = (subjectEl && subjectEl.value.trim()) ? subjectEl.value.trim().slice(0, 80) : defaultSubject;
+
         if (!isRegen) {
           messages.push({ role: "user", content: text, at: Date.now() });
           if (input) input.value = "";
-          renderMessages();
+          renderAiMessages();
         }
+        renderFollowUps([]);
         saveHistory();
         if (status) { status.hidden = false; status.textContent = "Thinking…"; }
         if (sendBtn) sendBtn.disabled = true;
@@ -3256,35 +3984,23 @@ if (blocked) {
         if (!base) {
           if (status) status.hidden = true;
           if (sendBtn) sendBtn.disabled = false;
-          messages.push({
-            role: "assistant",
-            content: "AI Tutor backend is not configured yet.\n\nOperator steps:\n1. Deploy the Express backend\n2. Set API_BASE_URL in js/config.js to your API (e.g. https://api.example.com/api)\n3. Set server AI key and AI_ENABLED=true in backend/.env\n4. Apply schema-v16 for usage tracking\n\nYour question was saved in this chat draft.",
-            at: Date.now()
-          });
-          renderMessages();
+          messages.push({ role: "assistant", content: "AI Tutor backend is not configured yet. Please check your connection or try again later.", at: Date.now() });
+          renderAiMessages();
           saveHistory();
           return;
         }
 
-        // Match Android AiChatRequest → POST {API_BASE}/ai/chat
         var historyPayload = messages.slice(-8).filter(function (m) {
           return m && (m.role === "user" || m.role === "assistant") && m.content;
         }).map(function (m) {
           return { role: m.role, content: String(m.content).slice(0, 2000) };
         });
-        // Drop the last user message from history (sent as `message`)
         if (historyPayload.length && historyPayload[historyPayload.length - 1].role === "user") {
           historyPayload = historyPayload.slice(0, -1);
         }
         if (!window.__studecoAiConvId) {
           window.__studecoAiConvId = "conv_" + (user && user.id ? user.id.slice(0, 8) : "web") + "_" + Date.now();
         }
-        var subject = "General";
-        try {
-          if (user && user.programme) subject = String(user.programme).slice(0, 80);
-          else if (user && user.educationLevel === "secondary") subject = "Secondary studies";
-          else if (user && user.educationLevel === "university") subject = "University studies";
-        } catch (eS) {}
 
         try {
           var endpoint = (cfg.AI_ENDPOINT && String(cfg.AI_ENDPOINT).indexOf("http") === 0)
@@ -3294,12 +4010,12 @@ if (blocked) {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              "Authorization": "Bearer " + (token || "")
+              Authorization: "Bearer " + (token || "")
             },
             body: JSON.stringify({
               message: text,
               subject: subject,
-              mode: "tutor",
+              mode: activeMode,
               conversationId: window.__studecoAiConvId,
               history: historyPayload
             })
@@ -3309,43 +4025,36 @@ if (blocked) {
           if (!resp.ok) {
             var err = data.error || data.message || ("Request failed (" + resp.status + ")");
             if (data.code === "AI_DISABLED") err = data.error || "AI Tutor is paused by the administrator.";
-            if (data.code === "AI_QUOTA_EXCEEDED" || data.code === "AI_QUOTA") {
-              err = data.error || "You have used all AI Tutor prompts for today. Quota resets tomorrow.";
-            }
+            if (data.code === "AI_QUOTA_EXCEEDED" || data.code === "AI_QUOTA") err = data.error || "You have used all AI Tutor prompts for today.";
             if (data.code === "AI_BUDGET_PAUSED") err = data.error || "AI Tutor has reached this month's campus limit.";
             if (data.code === "RATE_LIMIT") err = "Too many requests — wait a moment and try again.";
             if (resp.status === 401) err = "Session expired. Please log in again.";
-            if (resp.status === 403 && /CORS/i.test(err)) err = "API blocked this domain. Ask admin to allow your site origin in CORS_ORIGIN.";
             throw new Error(err);
           }
           var reply = data.reply || data.answer || data.message || "No response generated.";
           messages.push({ role: "assistant", content: reply, at: Date.now() });
+          if (Array.isArray(data.suggestedFollowUps)) renderFollowUps(data.suggestedFollowUps);
           var remaining = (typeof data.remainingQuota === "number") ? data.remainingQuota
             : (typeof data.remaining === "number" ? data.remaining : null);
-          if (remaining != null && status) {
-            status.hidden = false;
-            status.textContent = "Stude-Co AI · " + remaining + " questions left today";
-            setTimeout(function () {
-              if (status && status.textContent && status.textContent.indexOf("questions left") >= 0) status.hidden = true;
-            }, 5000);
-          } else if (status) status.hidden = true;
-          renderMessages();
+          if (remaining != null) {
+            var qEl = document.getElementById("aiQuotaText");
+            if (qEl) qEl.textContent = remaining + " prompts left today";
+          }
+          if (status) status.hidden = true;
+          renderAiMessages();
           saveHistory();
         } catch (e) {
           if (status) status.hidden = true;
           toast(e.message || "AI request failed", "error");
           messages.push({ role: "assistant", content: "Sorry — I could not complete that request. " + (e.message || ""), at: Date.now() });
-          renderMessages();
+          renderAiMessages();
           saveHistory();
         } finally {
           if (sendBtn) sendBtn.disabled = false;
         }
       }
 
-      document.getElementById("aiSend").onclick = function () {
-        var v = document.getElementById("aiInput").value;
-        sendAI(v);
-      };
+      document.getElementById("aiSend").onclick = function () { sendAI(document.getElementById("aiInput").value); };
       document.getElementById("aiInput").onkeydown = function (e) {
         if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendAI(this.value); }
       };
@@ -3353,18 +4062,20 @@ if (blocked) {
         if (messages.length && !confirm("Clear this conversation?")) return;
         messages = [];
         window.__studecoAiConvId = null;
+        renderFollowUps([]);
         saveHistory();
-        renderMessages();
+        renderAiMessages();
       };
       document.querySelectorAll(".ai-tool").forEach(function (btn) {
         btn.onclick = function () {
-          var prefix = btn.getAttribute("data-prompt") || "";
+          var mode = btn.getAttribute("data-mode");
+          if (mode && document.getElementById("aiMode")) document.getElementById("aiMode").value = mode;
           var input = document.getElementById("aiInput");
-          input.value = prefix;
+          input.value = btn.getAttribute("data-prompt") || "";
           input.focus();
         };
       });
-      renderMessages();
+      renderAiMessages();
     }
 
     // ========== PROFILE + SETTINGS ==========
@@ -3372,37 +4083,66 @@ if (blocked) {
       await loadFeatureFlags();
       pageTitle.textContent = "Profile & Settings";
       var u = StudeCoAuth.getCurrentUser();
+      var profileShareUrl = "https://studeco.space/profile/" + encodeURIComponent(u.id || "");
       contentArea.innerHTML =
-        '<div class="card" style="max-width:560px;margin-bottom:1.25rem">' +
-        '<div style="display:flex;align-items:center;gap:1rem;margin-bottom:1.5rem">' + avatarHtml(u.avatar_url, u.fullName, "lg") +
-        "<div><h2 style=\"font-size:1.3rem\">" + escapeHtml(u.fullName || "Student") + verifiedBadgeHtml(u) + "</h2>" +
+        '<div class="card" style="max-width:620px;margin-bottom:1.25rem">' +
+        '<div style="display:flex;align-items:center;gap:1rem;margin-bottom:1.5rem;flex-wrap:wrap">' + avatarHtml(u.avatar_url, u.fullName, "lg") +
+        '<div style="flex:1;min-width:190px"><h2 style="font-size:1.3rem">' + escapeHtml(u.fullName || "Student") + verifiedBadgeHtml(u) + "</h2>" +
         '<p style="color:var(--text-muted)">' + escapeHtml(u.email || "") +
-        (u.email_verified || u.is_verified ? ' <span class="verified-text">· Verified</span>' : '') + "</p>" +
-        '<label class="btn btn-outline btn-sm" style="margin-top:0.5rem;cursor:pointer">Change photo<input type="file" id="avatarInput" accept="image/*" style="display:none"></label></div></div>' +
-        '<div class="form-group"><label>Full name</label><input id="pName" value="' + escapeHtml(u.fullName || "") + '"></div>' +
-        '<div class="form-group"><label>Programme / Class</label><input id="pProg" value="' + escapeHtml(u.programme || "") + '"></div>' +
-        '<div class="form-group"><label>Age</label><input id="pAge" type="number" min="10" max="100" value="' + (u.age || "") + '"></div>' +
+        (u.email_verified || u.is_verified ? ' <span class="verified-text">· Verified</span>' : "") + "</p>" +
+        '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.5rem">' +
+        '<label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0">Change photo<input type="file" id="avatarInput" accept="image/*" style="display:none"></label>' +
+        '<button type="button" class="btn btn-outline btn-sm" id="btnCopyProfileLink">Copy profile link</button>' +
+        '</div></div></div>' +
+        '<div class="form-row"><div class="form-group"><label>Full name</label><input id="pName" value="' + escapeHtml(u.fullName || "") + '"></div>' +
+        '<div class="form-group"><label>Programme / Class</label><input id="pProg" value="' + escapeHtml(u.programme || "") + '"></div></div>' +
+        '<div class="form-row"><div class="form-group"><label>Age</label><input id="pAge" type="number" min="10" max="100" value="' + (u.age || "") + '"></div>' +
+        '<div class="form-group"><label>Country</label><select id="pCountry"><option value="Malawi">Malawi</option><option value="Zambia">Zambia</option><option value="Tanzania">Tanzania</option><option value="Kenya">Kenya</option><option value="Other">Other</option></select></div></div>' +
         '<div class="form-group"><label>Bio</label><textarea id="pBio" rows="3" style="width:100%;padding:0.6rem;border:1px solid var(--border);border-radius:8px">' + escapeHtml(u.bio || "") + "</textarea></div>" +
-        '<div class="form-group"><label>Country</label><select id="pCountry"><option value="MW">Malawi</option><option value="ZM">Zambia</option><option value="TZ">Tanzania</option><option value="KE">Kenya</option><option value="OTHER">Other</option></select></div>' +
-        '<div class="form-group"><label>Institution</label><input value="' + escapeHtml(instLabel(u.institution)) + '" readonly></div>' +
-        '<div class="form-group"><label>Education level</label><input value="' + (u.educationLevel === "secondary" ? "Secondary school" : "University") + '" readonly></div>' +
-        '<div class="form-group"><label style="display:flex;align-items:center;gap:0.5rem"><input type="checkbox" id="pPublic" ' + (u.is_public !== false && !u.is_profile_private ? "checked" : "") + '> Public profile (others can view and search you). Uncheck to make your profile private — same setting as on the Android app.</label></div>' +
-        '<button class="btn btn-primary" id="saveProfile">Save changes</button></div>' +
-        '<div class="card" style="max-width:560px"><h3 style="margin-bottom:0.75rem">Account settings</h3>' +
-        '<p style="font-size:0.9rem;color:var(--text-muted);margin-bottom:1rem">Your feed and communities are filtered by your education level (' + (u.educationLevel === "secondary" ? "secondary school" : "university") + "). Content from the other level is hidden.</p>" +
+        '<div class="form-row"><div class="form-group"><label>Institution</label><input value="' + escapeHtml(instLabel(u.institution)) + '" readonly></div>' +
+        '<div class="form-group"><label>Education level</label><input value="' + (u.educationLevel === "secondary" ? "Secondary school" : "University") + '" readonly></div></div>' +
+        '<div class="form-group"><label style="display:flex;align-items:center;gap:0.5rem"><input type="checkbox" id="pPublic" ' + (u.is_public !== false && !u.is_profile_private ? "checked" : "") + '> Public profile (others can view and search you — synced with the Android app).</label></div>' +
+        '<button class="btn btn-primary" id="saveProfile" type="button">Save changes</button></div>' +
+        '<div class="card" style="max-width:620px;margin-bottom:1.25rem"><h3 style="margin-bottom:0.75rem">Account settings</h3>' +
+        '<p style="font-size:0.9rem;color:var(--text-muted);margin-bottom:1rem">Your feed and communities are filtered by your education level (' + (u.educationLevel === "secondary" ? "secondary school" : "university") + ").</p>" +
         '<div class="form-group" style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap">' +
         '<div><label style="margin:0">Appearance</label><p style="font-size:0.85rem;color:var(--text-muted);margin:0.25rem 0 0">Switch between light and dark theme</p></div>' +
         '<button type="button" class="btn btn-outline btn-sm" id="profileThemeBtn">' +
         (document.documentElement.getAttribute("data-theme") === "dark" ? "Switch to light" : "Switch to dark") +
         "</button></div>" +
-        '<p style="font-size:0.9rem;margin-top:1rem"><strong>Plan:</strong> ' + escapeHtml((u.plan || "free").toUpperCase()) + "</p>" +
+        '<p style="font-size:0.9rem;margin-top:0.75rem"><strong>Plan:</strong> ' + escapeHtml((u.plan || "free").toUpperCase()) + "</p>" +
         '<div class="profile-logout-wrap">' +
-        '<button type="button" class="btn btn-outline" id="profileLogoutBtn" style="width:100%;margin-top:1rem;border-color:#ef4444;color:#ef4444">Log out</button>' +
-        '<p style="font-size:0.8rem;color:var(--text-muted);margin-top:0.5rem;text-align:center">Sign out of Stude-Co on this device</p></div></div>';
+        '<button type="button" class="btn btn-outline" id="profileLogoutBtn" style="width:100%;margin-top:1rem;border-color:var(--danger);color:var(--danger)">Log out</button>' +
+        '</div></div>' +
+        '<div class="card" style="max-width:620px;margin-bottom:1.25rem"><h3 style="margin-bottom:0.75rem">Saved posts</h3><div id="savedPostsBox"><p style="color:var(--text-muted);font-size:0.9rem">Loading…</p></div></div>' +
+        '<div class="card" style="max-width:620px;margin-bottom:1.25rem"><h3 style="margin-bottom:0.75rem">Connections &amp; blocked users</h3><div id="friendRequests"><p style="color:var(--text-muted);font-size:0.9rem">Loading…</p></div><div id="friendsList" style="margin-top:1rem"></div><div id="blockedUsersList" style="margin-top:1rem"></div></div>' +
+        '<div class="card" style="max-width:620px"><h3 style="margin-bottom:0.75rem">Institution verification</h3>' +
+        '<p style="font-size:0.9rem;color:var(--text-muted);margin-bottom:0.75rem">Request a change to your institution or education level. Requests appear here and on the admin dashboard.</p>' +
+        '<div class="form-row"><div class="form-group"><label>New education level</label><select id="reqLevel"><option value="university">University</option><option value="secondary">Secondary</option></select></div>' +
+        '<div class="form-group"><label>Requested institution</label><input id="reqInst" placeholder="e.g. UNIMA or full school name"></div></div>' +
+        '<div class="form-group"><label>Reason (optional)</label><input id="reqReason" placeholder="Transferred campus or typo in original name"></div>' +
+        '<button type="button" class="btn btn-primary btn-sm" id="btnReqInst">Submit change request</button>' +
+        '<div id="changeRequestsHistory" style="margin-top:1rem"></div>' +
+        '<hr style="margin:1.25rem 0;border:none;border-top:1px solid var(--border)">' +
+        '<h3 style="margin-bottom:0.5rem">Message platform admin</h3>' +
+        '<div class="form-group"><label>Subject</label><input id="admSubj" placeholder="School not listed / verification"></div>' +
+        '<div class="form-group"><label>Message</label><textarea id="admBody" rows="3" style="width:100%;padding:0.6rem;border:1px solid var(--border);border-radius:8px" placeholder="Explain your school and campus…"></textarea></div>' +
+        '<button type="button" class="btn btn-outline btn-sm" id="btnAdmMsg">Send to admin</button></div>';
 
-      if (u.country) document.getElementById("pCountry").value = u.country;
+      var normCountry = String(u.country || "Malawi");
+      if (normCountry.toUpperCase() === "MW") normCountry = "Malawi";
+      if (normCountry.toUpperCase() === "ZM") normCountry = "Zambia";
+      if (normCountry.toUpperCase() === "TZ") normCountry = "Tanzania";
+      if (normCountry.toUpperCase() === "KE") normCountry = "Kenya";
+      if (normCountry.toUpperCase() === "OTHER") normCountry = "Other";
+      var countrySel = document.getElementById("pCountry");
+      if (countrySel) countrySel.value = normCountry;
+      if (document.getElementById("reqLevel")) document.getElementById("reqLevel").value = u.educationLevel === "secondary" ? "secondary" : "university";
 
       applyUploadFlagsIn(contentArea);
+      document.getElementById("btnCopyProfileLink")?.addEventListener("click", function () {
+        copyTextToClipboard(profileShareUrl, "Profile link copied");
+      });
       document.getElementById("profileThemeBtn")?.addEventListener("click", function () {
         var cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
         var next = cur === "dark" ? "light" : "dark";
@@ -3418,29 +4158,18 @@ if (blocked) {
       document.getElementById("avatarInput").onchange = async function (e) {
         var file = e.target.files && e.target.files[0];
         if (!file) return;
-        if (!file.type || file.type.indexOf("image/") !== 0) {
-          toast("Please choose an image file", "error");
-          return;
-        }
-        if (file.size > 2 * 1024 * 1024) {
-          toast("Image must be under 2 MB", "error");
-          return;
-        }
+        if (!file.type || file.type.indexOf("image/") !== 0) return toast("Please choose an image file", "error");
+        if (file.size > 2 * 1024 * 1024) return toast("Image must be under 2 MB", "error");
         try {
           toast("Uploading photo…");
           var url = await StudeCoAuth.uploadAvatar(file);
           toast("Photo updated!", "success");
           refreshUserChip();
-          // Update avatar preview without full re-render flash
           var av = contentArea.querySelector(".avatar-lg, .avatar");
-          if (av && url) {
-            av.innerHTML = '<img src="' + escapeHtml(url) + '" alt="">';
-          } else {
-            renderProfile();
-          }
+          if (av && url) av.innerHTML = '<img src="' + escapeHtml(safeUrl(url, "")) + '" alt="">';
+          else renderProfile();
         } catch (err) {
-          console.error(err);
-          toast((err && err.message) || "Upload failed. Ensure Supabase Storage has a public bucket named avatars.", "error");
+          toast((err && err.message) || "Upload failed.", "error");
         }
       };
       document.getElementById("saveProfile").onclick = async function () {
@@ -3457,36 +4186,22 @@ if (blocked) {
           else toast(res.message, "error");
         } catch (e) { toast(e.message, "error"); }
       };
-
-      // Connections: friend requests + friends list
-      var social = document.createElement("div");
-      social.className = "card";
-      social.style.maxWidth = "560px";
-      social.style.marginTop = "1.25rem";
-      social.innerHTML = '<h3 style="margin-bottom:0.75rem">Connections</h3><div id="friendRequests"><p style="color:var(--text-muted);font-size:0.9rem">Loading…</p></div><div id="friendsList" style="margin-top:1rem"></div>';
-      contentArea.appendChild(social);
-
-      var instCard = document.createElement("div");
-      instCard.className = "card";
-      instCard.style.maxWidth = "560px";
-      instCard.style.marginTop = "1.25rem";
-      var needsInst = (u.institution === "other_uni" || u.institution === "other_sec" || u.institution === "other" || !u.institution_verified && (u.pending_institution));
-      instCard.innerHTML = '<h3 style="margin-bottom:0.75rem">Institution verification</h3>' +
-        '<p style="font-size:0.9rem;color:var(--text-muted);margin-bottom:0.75rem">Request a change to your institution or education level. An admin must approve before it applies.</p>' +
-        '<div class="form-group"><label>New education level</label><select id="reqLevel"><option value="university">University</option><option value="secondary">Secondary</option></select></div>' +
-        '<div class="form-group"><label>Requested institution id / name</label><input id="reqInst" placeholder="e.g. unima or full school name"></div>' +
-        '<button type="button" class="btn btn-primary btn-sm" id="btnReqInst">Submit change request</button>' +
-        '<hr style="margin:1.25rem 0;border:none;border-top:1px solid var(--border)">' +
-        '<h3 style="margin-bottom:0.5rem">Message platform admin</h3>' +
-        '<div class="form-group"><label>Subject</label><input id="admSubj" placeholder="School not listed / verification"></div>' +
-        '<div class="form-group"><label>Message</label><textarea id="admBody" rows="3" style="width:100%;padding:0.6rem;border:1px solid var(--border);border-radius:8px" placeholder="Explain your school and campus…"></textarea></div>' +
-        '<button type="button" class="btn btn-outline btn-sm" id="btnAdmMsg">Send to admin</button>';
-      contentArea.appendChild(instCard);
       document.getElementById("btnReqInst").onclick = async function () {
+        var inst = document.getElementById("reqInst").value.trim();
+        var lvl = document.getElementById("reqLevel").value;
+        var reason = document.getElementById("reqReason").value.trim();
+        if (!inst && lvl === u.educationLevel) return toast("Enter a new institution or education level", "error");
         try {
-          await StudeCoDB.requestProfileChange("institution", document.getElementById("reqInst").value.trim());
-          await StudeCoDB.requestProfileChange("education_level", document.getElementById("reqLevel").value);
+          await StudeCoDB.requestProfileChange({
+            request_type: inst ? "institution_change" : "education_level_change",
+            requested_institution: inst || null,
+            requested_education_level: lvl || null,
+            reason: reason
+          });
+          document.getElementById("reqInst").value = "";
+          document.getElementById("reqReason").value = "";
           toast("Request submitted for admin review", "success");
+          loadProfileMeta();
         } catch (e) { toast(e.message, "error"); }
       };
       document.getElementById("btnAdmMsg").onclick = async function () {
@@ -3498,58 +4213,117 @@ if (blocked) {
           });
           toast("Message sent to admin", "success");
           document.getElementById("admBody").value = "";
-        } catch (e) { toast(e.message || "Requires schema-v8", "error"); }
+        } catch (e) { toast(e.message || "Could not send message", "error"); }
       };
 
-      (async function loadConnections() {
+      async function loadProfileMeta() {
         try {
-          var reqs = await StudeCoDB.getFriendRequests();
-          var friends = await StudeCoDB.getFriends();
+          var results = await Promise.all([
+            StudeCoDB.getFriendRequests().catch(function () { return []; }),
+            StudeCoDB.getFriends().catch(function () { return []; }),
+            StudeCoDB.getBlockedUsers ? StudeCoDB.getBlockedUsers().catch(function () { return []; }) : Promise.resolve([]),
+            StudeCoDB.getMyChangeRequests ? StudeCoDB.getMyChangeRequests().catch(function () { return []; }) : Promise.resolve([]),
+            StudeCoDB.getMyBookmarks ? StudeCoDB.getMyBookmarks().catch(function () { return []; }) : Promise.resolve([])
+          ]);
+          var reqs = results[0], friends = results[1], blocked = results[2], changeReqs = results[3], savedPosts = results[4];
+
           var reqBox = document.getElementById("friendRequests");
           var frBox = document.getElementById("friendsList");
-          if (!reqBox) return;
-          if (reqs && reqs.length) {
-            reqBox.innerHTML = '<p style="font-weight:600;margin-bottom:0.5rem">Friend requests</p>' + reqs.map(function (r) {
-              var name = r.requester?.full_name || "Student";
-              return '<div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.5rem">' +
-                avatarHtml(r.requester?.avatar_url, name, "sm") +
-                '<span style="flex:1">' + escapeHtml(name) + '</span>' +
-                '<button type="button" class="btn btn-sm btn-primary" data-accept="' + r.id + '">Accept</button>' +
-                '<button type="button" class="btn btn-sm btn-outline" data-reject="' + r.id + '">Decline</button></div>';
-            }).join("");
-            reqBox.querySelectorAll("[data-accept]").forEach(function (b) {
-              b.onclick = async function () {
-                try { await StudeCoDB.respondFriendRequest(b.getAttribute("data-accept"), true); toast("Accepted", "success"); renderProfile(); }
-                catch (e) { toast(e.message, "error"); }
-              };
-            });
-            reqBox.querySelectorAll("[data-reject]").forEach(function (b) {
-              b.onclick = async function () {
-                try { await StudeCoDB.respondFriendRequest(b.getAttribute("data-reject"), false); toast("Declined", "success"); renderProfile(); }
-                catch (e) { toast(e.message, "error"); }
-              };
-            });
-          } else {
-            reqBox.innerHTML = '<p style="color:var(--text-muted);font-size:0.9rem">No pending friend requests</p>';
-          }
-          if (friends && friends.length) {
-            frBox.innerHTML = '<p style="font-weight:600;margin-bottom:0.5rem">Friends (' + friends.length + ')</p>' +
-              friends.map(function (f) {
-                var person = f.other || f.friend || f;
-                var id = person.id || f.addressee_id || f.requester_id;
-                var name = person.full_name || person.fullName || "Student";
-                return '<div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.4rem;cursor:pointer" onclick="viewProfile(\'' + id + '\')">' +
-                  avatarHtml(person.avatar_url, name, "sm") +
-                  '<span>' + escapeHtml(name) + '</span></div>';
+          var blkBox = document.getElementById("blockedUsersList");
+          var chgBox = document.getElementById("changeRequestsHistory");
+          var spBox = document.getElementById("savedPostsBox");
+
+          if (reqBox) {
+            if (reqs && reqs.length) {
+              reqBox.innerHTML = '<p style="font-weight:600;margin-bottom:0.5rem">Connection requests</p>' + reqs.map(function (r) {
+                var name = r.requester?.full_name || "Student";
+                return '<div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.5rem">' +
+                  avatarHtml(r.requester?.avatar_url, name, "sm") +
+                  '<span style="flex:1">' + escapeHtml(name) + "</span>" +
+                  '<button type="button" class="btn btn-sm btn-primary" data-accept="' + r.id + '">Accept</button>' +
+                  '<button type="button" class="btn btn-sm btn-outline" data-reject="' + r.id + '">Decline</button></div>';
               }).join("");
-          } else {
-            frBox.innerHTML = '<p style="color:var(--text-muted);font-size:0.9rem">No friends yet. Search students from Home.</p>';
+              reqBox.querySelectorAll("[data-accept]").forEach(function (b) {
+                b.onclick = async function () {
+                  try { await StudeCoDB.respondFriendRequest(b.getAttribute("data-accept"), true); toast("Accepted", "success"); loadProfileMeta(); }
+                  catch (e) { toast(e.message, "error"); }
+                };
+              });
+              reqBox.querySelectorAll("[data-reject]").forEach(function (b) {
+                b.onclick = async function () {
+                  try { await StudeCoDB.respondFriendRequest(b.getAttribute("data-reject"), false); toast("Declined", "success"); loadProfileMeta(); }
+                  catch (e) { toast(e.message, "error"); }
+                };
+              });
+            } else {
+              reqBox.innerHTML = '<p style="color:var(--text-muted);font-size:0.9rem">No pending connection requests</p>';
+            }
           }
-        } catch (e) {
-          var reqBox2 = document.getElementById("friendRequests");
-          if (reqBox2) reqBox2.innerHTML = '<p style="color:var(--text-muted)">Could not load connections</p>';
-        }
-      })();
+          if (frBox) {
+            if (friends && friends.length) {
+              frBox.innerHTML = '<p style="font-weight:600;margin-bottom:0.5rem">Connections (' + friends.length + ')</p>' +
+                friends.map(function (f) {
+                  var person = f.other || f.friend || f;
+                  var id = person.id || f.addressee_id || f.requester_id;
+                  var name = person.full_name || person.fullName || "Student";
+                  return '<div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.45rem;cursor:pointer" onclick="viewProfile(\'' + escapeHtml(id) + '\')">' +
+                    avatarHtml(person.avatar_url, name, "sm") +
+                    '<span>' + escapeHtml(name) + '</span></div>';
+                }).join("");
+            } else {
+              frBox.innerHTML = '<p style="color:var(--text-muted);font-size:0.9rem">No connections yet. Search students from Home.</p>';
+            }
+          }
+          if (blkBox) {
+            if (blocked && blocked.length) {
+              blkBox.innerHTML = '<p style="font-weight:600;margin-bottom:0.5rem">Blocked users (' + blocked.length + ')</p>' +
+                blocked.map(function (b) {
+                  var p = b.profile || {};
+                  return '<div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.45rem">' +
+                    avatarHtml(p.avatar_url, p.full_name, "sm") +
+                    '<span style="flex:1">' + escapeHtml(p.full_name || "Student") + '</span>' +
+                    '<button type="button" class="btn btn-sm btn-outline" data-unblock="' + escapeHtml(b.id) + '">Unblock</button></div>';
+                }).join("");
+              blkBox.querySelectorAll("[data-unblock]").forEach(function (btn) {
+                btn.onclick = async function () {
+                  try { await StudeCoDB.unblockUser(btn.getAttribute("data-unblock")); toast("User unblocked", "success"); loadProfileMeta(); }
+                  catch (e) { toast(e.message, "error"); }
+                };
+              });
+            } else {
+              blkBox.innerHTML = "";
+            }
+          }
+          if (chgBox) {
+            if (changeReqs && changeReqs.length) {
+              chgBox.innerHTML = '<p style="font-weight:600;margin-bottom:0.45rem">Recent requests</p>' +
+                changeReqs.slice(0, 6).map(function (r) {
+                  var target = r.requested_institution || r.requested_education_level || r.new_value || "";
+                  var label = r.request_type ? String(r.request_type).replace(/_/g, " ") : (r.field || "change");
+                  return '<div class="meta-row"><span>' + escapeHtml(label) + ": <strong>" + escapeHtml(target) + '</strong></span><span class="status-text-' + escapeHtml(r.status || "pending") + '">' + escapeHtml(r.status || "pending") + '</span></div>';
+                }).join("");
+            } else {
+              chgBox.innerHTML = "";
+            }
+          }
+          if (spBox) {
+            if (savedPosts && savedPosts.length) {
+              spBox.innerHTML = savedPosts.slice(0, 8).map(function (bm) {
+                var p = bm.post || bm;
+                var pid = p.id || bm.post_id;
+                if (!pid) return "";
+                return '<a class="saved-post-link" href="/post.html?id=' + encodeURIComponent(pid) + '">' +
+                  '<strong>' + escapeHtml((p.author && p.author.full_name) || "Post") + '</strong>' +
+                  '<span>' + escapeHtml(String(p.content || "").slice(0, 110)) + '</span></a>';
+              }).join("");
+            } else {
+              spBox.innerHTML = '<p style="color:var(--text-muted);font-size:0.9rem">Posts you bookmark appear here.</p>';
+            }
+          }
+        } catch (e) {}
+      }
+      window.__studecoRefreshProfileMeta = loadProfileMeta;
+      loadProfileMeta();
     }
 
     // ========== NAV (multi-page) ==========
@@ -3686,19 +4460,29 @@ if (blocked) {
         setTimeout(function () { try { openGroup(gid); } catch (e4) {} }, 200);
       }
     })();
-    if (location.hash.startsWith("#conv:") && page === "messages") {
-      var cid = location.hash.replace("#conv:", "").split("&")[0].split("?")[0];
-      setTimeout(function () { if (window.openConversation) openConversation(cid); }, 350);
-    }
-    // Shared post deep link: /post/ID, ?post=, #post:
-    if (page === "home" || page === "post") {
-      var postParam = null;
-      try {
-        if (typeof resolvePostIdFromLocation === "function") postParam = resolvePostIdFromLocation();
-      } catch (e0) {}
-      if (!postParam) {
-        try { postParam = new URLSearchParams(location.search).get("post"); } catch (e) {}
+    // Chat deep links: #conv:{id}, ?chat={id}, /chat/{id}
+    if (page === "messages") {
+      var chatDeepId = null;
+      if (location.hash.startsWith("#conv:")) {
+        chatDeepId = location.hash.replace("#conv:", "").split("&")[0].split("?")[0];
       }
+      if (!chatDeepId) {
+        try { chatDeepId = new URLSearchParams(location.search).get("chat"); } catch (eC) {}
+      }
+      if (!chatDeepId) {
+        try {
+          var cm = (location.pathname || "").match(/\/chat\/([a-zA-Z0-9-]{4,})(?:\/|$)/);
+          if (cm) chatDeepId = cm[1];
+        } catch (eC2) {}
+      }
+      if (chatDeepId) {
+        setTimeout(function () { if (window.openConversation) openConversation(chatDeepId); }, 350);
+      }
+    }
+    // Shared post deep link overlay ONLY on dashboard home (prevents double-modal on post.html)
+    if (page === "home") {
+      var postParam = null;
+      try { postParam = new URLSearchParams(location.search).get("post"); } catch (e) {}
       if (!postParam && location.hash.indexOf("post:") >= 0) {
         postParam = location.hash.replace(/^#/, "").split("post:")[1].split("&")[0];
       }
@@ -3730,6 +4514,8 @@ if (blocked) {
       overlay.className = "shared-post-overlay";
       var author = p.author || {};
       var place = p.group_id ? "Group post" : (p.visibility === "public" ? "Public feed" : "Institution feed");
+      var shareUrl = "https://studeco.space/post/" + encodeURIComponent(p.id);
+      var appUrl = "studeco://post/" + encodeURIComponent(p.id);
       overlay.innerHTML =
         '<div class="shared-post-preview" role="dialog" aria-label="Shared post">' +
         '<div class="spp-head">' +
@@ -3737,29 +4523,46 @@ if (blocked) {
         "<div><strong>" + escapeHtml(author.full_name || "Student") + "</strong>" +
         '<div style="font-size:0.8rem;color:var(--text-muted)">' + escapeHtml(place) + " · " + timeAgo(p.created_at) + "</div></div>" +
         '<button type="button" class="btn btn-sm btn-outline spp-close" style="margin-left:auto">Close</button></div>' +
-        (p.image_url ? '<img class="spp-img" src="' + escapeHtml(p.image_url) + '" alt="">' : "") +
+        (p.image_url ? '<img class="spp-img" src="' + escapeHtml(safeUrl(p.image_url, "")) + '" alt="">' : "") +
         '<div class="spp-body">' + formatPostContent(p.content || "") + "</div>" +
         '<div class="spp-meta">' +
         (p.likes_count || 0) + " likes · " + (p.comments_count || 0) + " comments · Shared on Stude-Co" +
-        '<div style="margin-top:0.75rem"><button type="button" class="btn btn-primary btn-sm spp-goto">View in feed</button></div></div></div>';
+        '<div style="margin-top:0.75rem;display:flex;gap:0.5rem;flex-wrap:wrap">' +
+        '<button type="button" class="btn btn-primary btn-sm spp-goto">View full post</button>' +
+        '<button type="button" class="btn btn-outline btn-sm spp-copy">Copy link</button>' +
+        '<a class="btn btn-outline btn-sm" href="' + escapeHtml(appUrl) + '">Open in app</a>' +
+        '</div></div></div>';
       document.body.appendChild(overlay);
       overlay.querySelector(".spp-close").onclick = function () { overlay.remove(); };
+      overlay.querySelector(".spp-copy").onclick = function () { copyTextToClipboard(shareUrl, "Post link copied"); };
       overlay.onclick = function (e) { if (e.target === overlay) overlay.remove(); };
       overlay.querySelector(".spp-goto").onclick = function () {
         overlay.remove();
-        var el = document.querySelector('.feed-item[data-id="' + p.id + '"]');
-        if (el) {
-          el.classList.add("feed-item-highlight");
-          el.scrollIntoView({ behavior: "smooth", block: "center" });
-        } else {
-          toast("Scroll the feed or switch filters to find this post", "info");
-        }
+        location.href = "/post.html?id=" + encodeURIComponent(p.id);
       };
     }
-    if (location.hash.startsWith("#profile:")) {
-      var pid = location.hash.replace("#profile:", "").split("&")[0];
-      if (pid) setTimeout(function () { viewProfile(pid); }, 300);
-    }
+    // Public profile deep links: /profile/{id}, /user/{id}, ?user={id}, #profile:{id}
+    (function openProfileFromDeepLink() {
+      var targetUid = null;
+      if (location.hash.startsWith("#profile:")) {
+        targetUid = location.hash.replace("#profile:", "").split("&")[0].split("?")[0];
+      }
+      if (!targetUid) {
+        try {
+          var qUser = new URLSearchParams(location.search).get("user");
+          if (qUser) targetUid = qUser;
+        } catch (eU1) {}
+      }
+      if (!targetUid) {
+        try {
+          var pm = (location.pathname || "").match(/\/(?:profile|user)\/([a-zA-Z0-9-]{4,})(?:\/|$)/);
+          if (pm && pm[1] !== "profile.html") targetUid = pm[1];
+        } catch (eU2) {}
+      }
+      if (targetUid && (!user || targetUid !== user.id)) {
+        setTimeout(function () { if (window.viewProfile) viewProfile(targetUid); }, 280);
+      }
+    })();
   }
 
   window.addEventListener("offline", function () {
