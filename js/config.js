@@ -1,31 +1,44 @@
 /**
- * Stude-Co Configuration
+ * Stude-Co Configuration — aligned with Android AppConfig.kt
+ * Official site: https://studeco.space
+ * Support: support@studeco.space · +265 896 144 664
+ * AI + storage API: https://studeco-app.vercel.app/api (same control plane as Android)
+ *
  * Supabase Auth → URL Configuration (critical for email links):
- *   Site URL = https://YOUR_DOMAIN
+ *   Site URL = https://studeco.space  (or your GitHub Pages custom domain)
  *   Redirect URLs MUST include:
- *     https://YOUR_DOMAIN/verify-email.html
- *     https://YOUR_DOMAIN/reset-password.html
- *     https://YOUR_DOMAIN/dashboard.html
- *     https://YOUR_DOMAIN/login.html
+ *     https://studeco.space/verify-email.html
+ *     https://studeco.space/reset-password.html
+ *     https://studeco.space/dashboard.html
+ *     https://studeco.space/login.html
+ *     https://studeco.space/post.html
  * If verify-email.html is missing from Redirect URLs, confirmation emails
  * fall back to Site URL (often the homepage).
- * Set SITE_URL below to your production origin when deploying.
  */
 const StudeCoConfig = {
   SUPABASE_URL: 'https://jeznlavevyxyzhairdfo.supabase.co',
   SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Implem5sYXZldnl4eXpoYWlyZGZvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTM0MzM1MDUsImV4cCI6MjEwOTAwOTUwNX0.HmjwNxohRhfCdvjojcA_xe13S9u9F2KWiFFW9GF1-Lo',
-  API_BASE_URL: 'https://studeco-app.vercel.app/api', // same host as admin live control plane
+  // Same backend as Android (AI Tutor, R2 presign, push, admin)
+  API_BASE_URL: 'https://studeco-app.vercel.app/api', // live control plane (same as Android)
   CONTROL_PLANE_URL: 'https://studeco-app.vercel.app',
   VAPID_PUBLIC_KEY: '', // optional; otherwise fetched from backend /api/push/vapid-public-key
-  AI_ENDPOINT: '', // optional override; default is API_BASE_URL + '/ai/chat'
+  // AI chat — same path Android uses (API_BASE_URL + /ai/chat)
+  AI_ENDPOINT: 'https://studeco-app.vercel.app/api/ai/chat',
   AI_API_KEY: '', // NEVER set client-side provider keys
 
   APP_NAME: 'Stude-Co',
   APP_TAGLINE: 'Student social, academic and professional networking',
-  SUPPORT_EMAIL: 'support.studeco@gmail.com',
-  SUPPORT_PHONE: '+265896144664',
+  // Aligned with Android AppConfig.SUPPORT_EMAIL / SUPPORT_PHONE
+  SUPPORT_EMAIL: 'support@studeco.space',
+  SUPPORT_PHONE: '+265 896 144 664',
   SUPPORT_WHATSAPP: '265896144664',
-  SITE_URL: typeof window !== 'undefined' ? window.location.origin : '',
+  // Canonical production origin (Android AppConfig.OFFICIAL_WEBSITE)
+  OFFICIAL_WEBSITE: 'https://studeco.space',
+  // Prefer live origin when hosted (GitHub Pages / custom domain); fall back to official site
+  SITE_URL: (typeof window !== 'undefined' && window.location && window.location.origin &&
+    window.location.protocol !== 'file:')
+    ? window.location.origin
+    : 'https://studeco.space',
 
   /**
    * ============================================================
@@ -41,22 +54,33 @@ const StudeCoConfig = {
   /**
    * ============================================================
    * FILE STORAGE – Cloudflare R2 (via backend presign)
-   * ============================================================
+   * Folder names MUST match Android StorageUploadHelper + admin-dashboard:
+   *   post-images | post-videos | study-resources | chat-attachments
+   *   avatars | groups | marketplace-images | uploads
    * Browser never holds R2 secrets. Uploads:
    *   1) POST {API_BASE_URL}/storage/presign  (with Supabase JWT)
    *   2) PUT file to the returned uploadUrl (R2)
    *   3) Save returned publicUrl into Supabase rows (avatar_url, image_url, …)
-   *
    * PROVIDER: 'r2' | 'supabase' | 'auto'
-   *   auto = use R2 when PUBLIC_BASE_URL is set, else Supabase Storage
-   * PUBLIC_BASE_URL must match backend R2_PUBLIC_BASE_URL (no trailing slash)
+   * PUBLIC_BASE_URL is optional on the client (server returns publicUrl).
    * ============================================================
    */
   STORAGE: {
     PROVIDER: 'r2', // 'r2' | 'supabase' | 'auto'
-    PUBLIC_BASE_URL: 'https://YOUR_R2_PUBLIC_BASE_URL', // e.g. https://cdn.yourdomain.com
-    // Optional override; default = API_BASE_URL + '/storage/presign'
-    PRESIGN_ENDPOINT: ''
+    // Leave blank to trust publicUrl from the API; set only if you need client-side URL building
+    PUBLIC_BASE_URL: 'https://pub-c069ca473fdd402ab107132987ee7474.r2.dev',
+    PRESIGN_ENDPOINT: '', // default = API_BASE_URL + '/storage/presign'
+    // Canonical folder ids (Android + control-plane)
+    FOLDERS: {
+      postImages: 'post-images',
+      postVideos: 'post-videos',
+      studyResources: 'study-resources',
+      chatAttachments: 'chat-attachments',
+      avatars: 'avatars',
+      groups: 'groups',
+      marketplace: 'marketplace-images',
+      uploads: 'uploads'
+    }
   },
 
   DOWNLOAD: {

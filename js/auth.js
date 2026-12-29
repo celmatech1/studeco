@@ -93,7 +93,14 @@ const StudeCoAuth = (function () {
       id: p?.id || fallback.id,
       email: p?.email || fallback.email,
       fullName: p?.full_name || fallback.fullName || '',
-      educationLevel: p?.education_level || fallback.educationLevel || null,
+      educationLevel: (function () {
+        var raw = (p && p.education_level) || fallback.educationLevel || null;
+        if (!raw) return null;
+        var s = String(raw).toLowerCase();
+        if (s.indexOf('second') === 0 || s === 'sec') return 'secondary';
+        if (s.indexOf('univ') === 0 || s === 'uni' || s === 'college' || s === 'tertiary') return 'university';
+        return raw;
+      })(),
       country: normaliseCountry(p?.country, fallback.country || 'Malawi'),
       institution: p?.institution || fallback.institution || null,
       programme: p?.programme || fallback.programme || '',
@@ -114,6 +121,9 @@ const StudeCoAuth = (function () {
       is_minor: !!p?.is_minor,
       ai_bonus_quota: p?.ai_bonus_quota != null ? Number(p.ai_bonus_quota) : 0,
       settings: p?.settings || {},
+      // Presence columns — Android ProfileDto uses is_online + last_seen_at
+      is_online: p?.is_online === true,
+      last_seen_at: p?.last_seen_at || p?.last_seen || null,
       last_seen: p?.last_seen || p?.last_seen_at || null
     };
   }
@@ -541,7 +551,8 @@ const StudeCoAuth = (function () {
     let avatar_url;
     if (window.StudeCoDB && typeof window.StudeCoDB.uploadFileToCloud === 'function') {
       avatar_url = await window.StudeCoDB.uploadFileToCloud(file, {
-        folder: 'avatar',
+        // Android + control-plane folder id
+        folder: 'avatars',
         contentType: file.type || 'image/jpeg'
       });
     } else {

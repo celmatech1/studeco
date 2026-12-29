@@ -450,18 +450,58 @@
       if (url) return '<div class="' + cls + '"><img src="' + escapeHtml(url) + '" alt=""></div>';
       return '<div class="' + cls + '">' + initials(name) + "</div>";
     }
+    /** Presence — same rules as Android PresenceAndScopeUtils */
     function presenceOf(p) {
       if (!p) return null;
-      return p.last_seen || p.last_seen_at || null;
+      return p.last_seen_at || p.last_seen || null;
     }
-    function isOnline(lastSeen) {
-      if (!lastSeen) return false;
+    function isPeerActive(p) {
+      if (!p) return false;
+      var lastSeen = presenceOf(p);
+      var now = Date.now();
+      if (lastSeen) {
+        try {
+          var t = new Date(lastSeen).getTime();
+          if (t && !isNaN(t)) {
+            var age = now - t;
+            if (age >= -60000 && age <= 180000) return true;
+            if (age > 300000) return false;
+          }
+        } catch (e) {}
+      }
+      return p.is_online === true;
+    }
+    function isOnline(lastSeenOrProfile) {
+      if (lastSeenOrProfile && typeof lastSeenOrProfile === "object") {
+        return isPeerActive(lastSeenOrProfile);
+      }
+      if (!lastSeenOrProfile) return false;
       try {
-        var t = new Date(lastSeen).getTime();
+        var t = new Date(lastSeenOrProfile).getTime();
         if (!t || isNaN(t)) return false;
-        // Active within last 3 minutes counts as online (web + Android heartbeats)
         return (Date.now() - t) < 3 * 60 * 1000;
       } catch (e) { return false; }
+    }
+    /** Label matches Android: "Active now" / "Last seen Xm ago" / "Offline" */
+    function formatPresenceLabel(p, isGroup) {
+      if (isGroup) return "Group study chat";
+      if (!p) return "Offline";
+      if (isPeerActive(p)) return "Active now";
+      var lastSeen = presenceOf(p);
+      if (!lastSeen) return "Offline";
+      try {
+        var seen = new Date(lastSeen).getTime();
+        if (!seen || isNaN(seen)) return "Offline";
+        var diffMin = Math.max(1, Math.floor((Date.now() - seen) / 60000));
+        if (diffMin < 60) return "Last seen " + diffMin + "m ago";
+        if (diffMin < 24 * 60) return "Last seen " + Math.floor(diffMin / 60) + "h ago";
+        if (diffMin < 48 * 60) return "Last seen yesterday";
+        var d = new Date(seen);
+        var months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+        return "Last seen " + months[d.getMonth()] + " " + d.getDate();
+      } catch (e2) {
+        return "Offline";
+      }
     }
 
     // User chip
@@ -697,7 +737,8 @@
       meta = meta || {};
       var type = (meta.type || "").toLowerCase();
       if (!link && meta.post_id) {
-        location.href = "post.html?id=" + encodeURIComponent(meta.post_id);
+        try { sessionStorage.setItem("studeco_pending_post_id", meta.post_id); } catch (eN) {}
+        location.href = "/post.html?id=" + encodeURIComponent(meta.post_id);
         return;
       }
       if (type.indexOf("message") >= 0 || link.indexOf("messages") >= 0 || link === "#messages") {
@@ -741,7 +782,7 @@
         if (link.indexOf("post=") >= 0) pid = link.split("post=")[1].split("&")[0];
         else if (link.indexOf("post:") >= 0) pid = link.split("post:")[1].split("&")[0];
         pid = (pid || "").replace(/[^a-zA-Z0-9-]/g, "");
-        location.href = pid ? ("post.html?id=" + encodeURIComponent(pid)) : "dashboard.html";
+        if (pid) { try { sessionStorage.setItem("studeco_pending_post_id", pid); } catch (eP) {} location.href = "/post.html?id=" + encodeURIComponent(pid); } else location.href = "/dashboard.html";
         return;
       }
       if (link === "#home" || link === "home") {
@@ -839,9 +880,10 @@
     });
 
     // First-time / cleared storage → public academic feed (not institution)
-    var _ffKey = (cfg.STORAGE_KEYS && cfg.STORAGE_KEYS.feedFilter) || "studeco_feed_filter";
+    // v2 key forces Public as the default academic feed (not programme)
+    var _ffKey = "studeco_feed_filter_v2";
     var feedFilter = localStorage.getItem(_ffKey);
-    if (!feedFilter) {
+    if (!feedFilter || ["public", "institution", "programme", "bookmarks"].indexOf(feedFilter) < 0) {
       feedFilter = "public";
       try { localStorage.setItem(_ffKey, "public"); } catch (e) {}
     }
@@ -882,7 +924,7 @@
       document.querySelectorAll(".feed-filter-bar button").forEach(function (btn) {
         btn.onclick = function () {
           feedFilter = btn.dataset.f;
-          localStorage.setItem((cfg.STORAGE_KEYS && cfg.STORAGE_KEYS.feedFilter) || "studeco_feed_filter", feedFilter);
+          localStorage.setItem("studeco_feed_filter_v2", feedFilter);
           document.querySelectorAll(".feed-filter-bar button").forEach(function (b) {
             b.classList.toggle("active", b.dataset.f === feedFilter);
           });
@@ -981,9 +1023,11 @@
       box.style.display = "block";
       box.innerHTML = '<div class="card">Searching…</div>';
       try {
-        var students = await StudeCoDB.searchStudents(q, user.educationLevel);
-        var posts = await StudeCoDB.searchPosts(q, user.educationLevel);
-        var html = '<div class="card"><h3 style="margin-bottom:0.75rem">Search results</h3>';
+        var level = (user && user.educationLevel) ? user.educationLevel : null;
+        var students = await StudeCoDB.searchStudents(q, level);
+        var posts = await StudeCoDB.searchPosts(q, level);
+        var trackLabel = (level === "secondary") ? "Secondary school" : (level === "university" ? "University" : "Your track");
+        var html = '<div class="card"><h3 style="margin-bottom:0.75rem">Search results <span style="font-size:0.8rem;font-weight:500;color:var(--text-muted)">· ' + trackLabel + ' only</span></h3>';
         if (students.length) {
           html += "<strong>Students</strong><div style=\"margin:0.5rem 0 1rem\">";
           students.forEach(function (s) {
@@ -1117,10 +1161,13 @@
           '<div class="feed-meta" data-author="' + escapeHtml((p.author && p.author.id) || "") + '">' +
           avatarHtml(p.author && p.author.avatar_url, p.author && p.author.full_name) +
           '<div><div class="feed-author">' + escapeHtml((p.author && p.author.full_name) || "Student") +
+          verifiedBadgeHtml(p.author) +
           ' <span class="feed-type">' + escapeHtml(typeLabel) + "</span>" +
           (p.visibility === "public" ? ' <span class="badge badge-free">Public</span>' : "") +
           '</div><div class="feed-time">' + timeAgo(p.created_at) + edited + "</div></div></div>" +
-          '<div class="feed-body">' + formatPostContent(p.content) + "</div>" + img +
+          '<div class="feed-body">' + formatPostContent(p.content) +
+          (p.link_url ? '<div class="feed-link-row"><a class="post-link" href="' + escapeHtml(p.link_url) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(p.link_url) + "</a></div>" : "") +
+          "</div>" + img +
           '<div class="feed-actions">' +
           '<button type="button" class="fa-btn like-btn' + (myRx ? " active" : "") + '" data-id="' + p.id + '" title="Like">' +
           actionIcon("heart") + ' <span class="fa-count">' + (p.likes_count || 0) + "</span></button>" +
@@ -1184,7 +1231,7 @@
         btn.onclick = async function () {
           try {
             var res = await StudeCoDB.sharePost(btn.dataset.id);
-            var shareUrl = (res && res.url) ? res.url : (location.origin + "/post.html?id=" + encodeURIComponent(btn.dataset.id));
+            var shareUrl = (res && res.url) ? res.url : (((window.StudeCoConfig && (StudeCoConfig.SITE_URL || StudeCoConfig.OFFICIAL_WEBSITE)) || location.origin || "").replace(/\/$/, "") + "/post/" + encodeURIComponent(btn.dataset.id));
             if (navigator.clipboard && navigator.clipboard.writeText) {
               await navigator.clipboard.writeText(shareUrl);
               toast("Link copied", "success");
@@ -1231,7 +1278,10 @@
           if (e.target.closest("a,button")) return;
           var item = el.closest(".feed-item");
           var id = item && item.getAttribute("data-id");
-          if (id) location.href = "post.html?id=" + encodeURIComponent(id);
+          if (id) {
+            try { sessionStorage.setItem("studeco_pending_post_id", id); } catch (eS) {}
+            location.href = "/post.html?id=" + encodeURIComponent(id);
+          }
         };
       });
       list.querySelectorAll(".edit-post-btn").forEach(function (btn) {
@@ -1306,9 +1356,9 @@
           "</button>" +
           '<div class="comment-body">' +
           '<button type="button" class="comment-author-btn" data-uid="' + escapeHtml(authorId) + '">' +
-          escapeHtml(authorName) + "</button>" +
+          escapeHtml(authorName) + verifiedBadgeHtml(c.author) + "</button>" +
           (parentAuthor ? '<span class="comment-replying-to">↳ reply to ' + escapeHtml(parentAuthor) + "</span>" : "") +
-          '<span class="comment-text">' + escapeHtml(c.content) + "</span>" +
+          '<span class="comment-text">' + formatPostContent(c.content) + "</span>" +
           '<div class="comment-meta">' +
           (depth < MAX_DEPTH ? '<button type="button" class="reply-btn" data-parent="' + c.id + '" data-name="' + escapeHtml(authorName) + '">Reply</button>' : "") +
           '<span class="comment-time">' + timeAgo(c.created_at) + "</span>" +
@@ -1419,10 +1469,10 @@
         contentArea.innerHTML =
           '<div class="card" style="max-width:560px"><div style="display:flex;gap:1.25rem;align-items:center;flex-wrap:wrap">' +
           avatarHtml(p.avatar_url, p.full_name, "lg") +
-          "<div><h2 style=\"font-size:1.35rem\">" + escapeHtml(p.full_name) + "</h2>" +
+          "<div><h2 style=\"font-size:1.35rem\">" + escapeHtml(p.full_name) + verifiedBadgeHtml(p) + "</h2>" +
           '<p style="color:var(--text-muted)">' + escapeHtml(p.programme || "") + "</p>" +
           '<p style="font-size:0.85rem;color:var(--text-muted)">' + escapeHtml(instLabel(p.institution)) + " · " + (p.education_level === "secondary" ? "Secondary" : "University") + "</p>" +
-          (presenceOf(p) ? '<p style="font-size:0.8rem;margin-top:0.25rem"><span class="online-dot' + (isOnline(presenceOf(p)) ? " on" : "") + '"></span>' + (isOnline(presenceOf(p)) ? "Online" : "Last seen " + timeAgo(presenceOf(p))) + "</p>" : "") +
+          (p ? '<p style="font-size:0.8rem;margin-top:0.25rem"><span class="online-dot' + (isPeerActive(p) ? " on" : "") + '"></span>' + formatPresenceLabel(p) + "</p>" : "") +
           "</div></div>" +
           (p.bio ? '<p style="margin-top:1rem">' + escapeHtml(p.bio) + "</p>" : "") +
           '<div class="profile-card-actions">' + friendBtn +
@@ -1658,7 +1708,7 @@
         var isAdmin = membership && (membership.role === "admin" || membership.role === "moderator");
         var isMember = !!membership;
 
-        var shareUrl = (location.origin || "") + "/communities.html#group:" + groupId;
+        var shareUrl = ((window.StudeCoConfig && (StudeCoConfig.SITE_URL || StudeCoConfig.OFFICIAL_WEBSITE)) || location.origin || "").replace(/\/$/, "") + "/group/" + encodeURIComponent(groupId);
         contentArea.innerHTML =
           '<div class="group-hero">' +
           (g.avatar_url ? '<img src="' + escapeHtml(g.avatar_url) + '" alt="" class="group-hero-avatar">' : "") +
@@ -2142,7 +2192,7 @@
         }
         list.innerHTML = convs.map(function (c) {
           var name = (c.other && c.other.full_name) || c.title || "Chat";
-          var online = isOnline(presenceOf(c.other));
+          var online = isPeerActive(c.other);
           var preview = c.last_message || c.preview || "Tap to open";
           var active = activeConv === c.id ? " active" : "";
           var unread = c.unread_count || 0;
@@ -2190,7 +2240,7 @@
         var conv = convs.find(function (c) { return c.id === id; });
         var otherName = (conv && conv.other && conv.other.full_name) || "Conversation";
         var otherId = conv && conv.other && conv.other.id;
-        var online = conv && conv.other ? isOnline(presenceOf(conv.other)) : false;
+        var online = conv && conv.other ? isPeerActive(conv.other) : false;
         var blocked = false;
         if (otherId && StudeCoDB.isBlockedEitherWay) {
           try { blocked = await StudeCoDB.isBlockedEitherWay(otherId); } catch (e) {}
@@ -2200,7 +2250,7 @@
           '<div class="msg-header-user">' +
           avatarHtml(conv && conv.other && conv.other.avatar_url, otherName) +
           "<div><strong>" + escapeHtml(otherName) + "</strong>" +
-          '<div class="msg-header-status">' + (blocked ? "Blocked" : (online ? "Online" : "Offline")) + "</div></div></div>" +
+          '<div class="msg-header-status">' + (blocked ? "Blocked" : formatPresenceLabel(conv && conv.other)) + "</div></div></div>" +
           (otherId
             ? (blocked
               ? '<button class="btn btn-sm btn-primary" type="button" onclick="unblockFromChat(\'' + otherId + "')\">Unblock</button>"
@@ -2974,26 +3024,62 @@ if (blocked) {
      *   #post:{uuid}
      */
     function resolvePostIdFromLocation() {
+      function cleanId(raw) {
+        if (!raw) return null;
+        var id = String(raw).trim().split("?")[0].split("#")[0].split("&")[0];
+        // UUID or generic id (8+ chars, allow letters/digits/dash/underscore)
+        if (/^[0-9a-zA-Z_-]{8,}$/.test(id)) return id;
+        return null;
+      }
+      try {
+        var q = new URLSearchParams(location.search || "");
+        var fromQ = cleanId(q.get("id") || q.get("post") || q.get("post_id") || q.get("p"));
+        if (fromQ) return fromQ;
+      } catch (e0) {}
       try {
         var path = (location.pathname || "").replace(/\/+$/, "");
-        var m = path.match(/\/(?:post|p)\/([0-9a-fA-F-]{8,})(?:\/|$)/);
-        if (m && m[1]) return m[1];
-        // Some hosts keep post.html in the path: /post.html/... no; cleanUrls strips it
+        // /post/{id}, /p/{id}, optional repo base /repo/post/{id}
+        var m = path.match(/\/(?:post|p)\/([0-9a-zA-Z_-]{8,})(?:\/|$)/i);
+        if (m && m[1]) return cleanId(m[1]);
         var parts = path.split("/").filter(Boolean);
-        if (parts.length >= 2 && (parts[0] === "post" || parts[0] === "p")) {
-          return parts[1].split("?")[0].split("#")[0];
+        for (var i = 0; i < parts.length - 1; i++) {
+          if (parts[i] === "post" || parts[i] === "p") {
+            var cand = cleanId(parts[i + 1]);
+            if (cand) return cand;
+          }
+        }
+        // post.html leftover segment after rewrite failure
+        if (parts.length && /post\.html$/i.test(parts[parts.length - 1]) === false) {
+          /* no-op */
         }
       } catch (e) {}
       try {
-        var q = new URLSearchParams(location.search);
-        if (q.get("id")) return q.get("id");
-        if (q.get("post")) return q.get("post");
-      } catch (e2) {}
-      try {
-        if (location.hash && location.hash.indexOf("post:") >= 0) {
-          return location.hash.replace(/^#/, "").split("post:")[1].split("&")[0].split("?")[0];
+        var h = (location.hash || "").replace(/^#/, "");
+        if (h.indexOf("post:") >= 0) {
+          var hid = cleanId(h.split("post:")[1]);
+          if (hid) return hid;
+        }
+        if (h.indexOf("post=") >= 0) {
+          var hid2 = cleanId(h.split("post=")[1]);
+          if (hid2) return hid2;
         }
       } catch (e3) {}
+      try {
+        var stored = sessionStorage.getItem("studeco_pending_post_id");
+        if (stored) {
+          sessionStorage.removeItem("studeco_pending_post_id");
+          var sid = cleanId(stored);
+          if (sid) return sid;
+        }
+      } catch (e4) {}
+      // Last resort: any long token after post= in full href
+      try {
+        var full = String(location.href || "");
+        var m2 = full.match(/[?&#/](?:post|id|post_id)=([0-9a-zA-Z_-]{8,})/i);
+        if (m2) return cleanId(m2[1]);
+        var m3 = full.match(/\/(?:post|p)\/([0-9a-zA-Z_-]{8,})/i);
+        if (m3) return cleanId(m3[1]);
+      } catch (e5) {}
       return null;
     }
 
@@ -3180,35 +3266,68 @@ if (blocked) {
           return;
         }
 
-        // Build short context from recent history
-        var context = messages.slice(-6).map(function (m) {
-          return (m.role === "user" ? "Student: " : "Tutor: ") + m.content;
-        }).join("\n").slice(0, 2000);
+        // Match Android AiChatRequest → POST {API_BASE}/ai/chat
+        var historyPayload = messages.slice(-8).filter(function (m) {
+          return m && (m.role === "user" || m.role === "assistant") && m.content;
+        }).map(function (m) {
+          return { role: m.role, content: String(m.content).slice(0, 2000) };
+        });
+        // Drop the last user message from history (sent as `message`)
+        if (historyPayload.length && historyPayload[historyPayload.length - 1].role === "user") {
+          historyPayload = historyPayload.slice(0, -1);
+        }
+        if (!window.__studecoAiConvId) {
+          window.__studecoAiConvId = "conv_" + (user && user.id ? user.id.slice(0, 8) : "web") + "_" + Date.now();
+        }
+        var subject = "General";
+        try {
+          if (user && user.programme) subject = String(user.programme).slice(0, 80);
+          else if (user && user.educationLevel === "secondary") subject = "Secondary studies";
+          else if (user && user.educationLevel === "university") subject = "University studies";
+        } catch (eS) {}
 
         try {
-          var resp = await fetch(base + "/ai/chat", {
+          var endpoint = (cfg.AI_ENDPOINT && String(cfg.AI_ENDPOINT).indexOf("http") === 0)
+            ? String(cfg.AI_ENDPOINT).replace(/\/$/, "")
+            : (base + "/ai/chat");
+          var resp = await fetch(endpoint, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
               "Authorization": "Bearer " + (token || "")
             },
-            body: JSON.stringify({ message: text, context: context })
+            body: JSON.stringify({
+              message: text,
+              subject: subject,
+              mode: "tutor",
+              conversationId: window.__studecoAiConvId,
+              history: historyPayload
+            })
           });
           var data = {};
           try { data = await resp.json(); } catch (e) {}
           if (!resp.ok) {
-            var err = data.error || ("Request failed (" + resp.status + ")");
-            if (data.code === "AI_DISABLED") err = data.error || "AI Tutor is disabled. On Vercel set AI_ENABLED=true and server AI key.";
-            if (data.code === "AI_QUOTA") err = data.error || "You have used all Stude-Co AI questions for today. Limits reset tomorrow.";
+            var err = data.error || data.message || ("Request failed (" + resp.status + ")");
+            if (data.code === "AI_DISABLED") err = data.error || "AI Tutor is paused by the administrator.";
+            if (data.code === "AI_QUOTA_EXCEEDED" || data.code === "AI_QUOTA") {
+              err = data.error || "You have used all AI Tutor prompts for today. Quota resets tomorrow.";
+            }
+            if (data.code === "AI_BUDGET_PAUSED") err = data.error || "AI Tutor has reached this month's campus limit.";
             if (data.code === "RATE_LIMIT") err = "Too many requests — wait a moment and try again.";
+            if (resp.status === 401) err = "Session expired. Please log in again.";
+            if (resp.status === 403 && /CORS/i.test(err)) err = "API blocked this domain. Ask admin to allow your site origin in CORS_ORIGIN.";
             throw new Error(err);
           }
-          var reply = data.reply || "No response generated.";
-          messages.push({ role: "assistant", content: reply, at: Date.now(), model: data.model });
-          if (typeof data.remaining === "number" && status) {
+          var reply = data.reply || data.answer || data.message || "No response generated.";
+          messages.push({ role: "assistant", content: reply, at: Date.now() });
+          var remaining = (typeof data.remainingQuota === "number") ? data.remainingQuota
+            : (typeof data.remaining === "number" ? data.remaining : null);
+          if (remaining != null && status) {
             status.hidden = false;
-            status.textContent = "Stude-Co AI · " + data.remaining + " questions left today";
-            setTimeout(function () { if (status && status.textContent.indexOf("Remaining") === 0) status.hidden = true; }, 4000);
+            status.textContent = "Stude-Co AI · " + remaining + " questions left today";
+            setTimeout(function () {
+              if (status && status.textContent && status.textContent.indexOf("questions left") >= 0) status.hidden = true;
+            }, 5000);
           } else if (status) status.hidden = true;
           renderMessages();
           saveHistory();
@@ -3233,6 +3352,7 @@ if (blocked) {
       document.getElementById("aiNewChat").onclick = function () {
         if (messages.length && !confirm("Clear this conversation?")) return;
         messages = [];
+        window.__studecoAiConvId = null;
         saveHistory();
         renderMessages();
       };
@@ -3255,8 +3375,9 @@ if (blocked) {
       contentArea.innerHTML =
         '<div class="card" style="max-width:560px;margin-bottom:1.25rem">' +
         '<div style="display:flex;align-items:center;gap:1rem;margin-bottom:1.5rem">' + avatarHtml(u.avatar_url, u.fullName, "lg") +
-        "<div><h2 style=\"font-size:1.3rem\">" + escapeHtml(u.fullName || "Student") + "</h2>" +
-        '<p style="color:var(--text-muted)">' + escapeHtml(u.email || "") + "</p>" +
+        "<div><h2 style=\"font-size:1.3rem\">" + escapeHtml(u.fullName || "Student") + verifiedBadgeHtml(u) + "</h2>" +
+        '<p style="color:var(--text-muted)">' + escapeHtml(u.email || "") +
+        (u.email_verified || u.is_verified ? ' <span class="verified-text">· Verified</span>' : '') + "</p>" +
         '<label class="btn btn-outline btn-sm" style="margin-top:0.5rem;cursor:pointer">Change photo<input type="file" id="avatarInput" accept="image/*" style="display:none"></label></div></div>' +
         '<div class="form-group"><label>Full name</label><input id="pName" value="' + escapeHtml(u.fullName || "") + '"></div>' +
         '<div class="form-group"><label>Programme / Class</label><input id="pProg" value="' + escapeHtml(u.programme || "") + '"></div>' +
@@ -3543,9 +3664,28 @@ if (blocked) {
     if (!sections[page]) page = "home";
     navigate(page, { forceInPage: true });
 
-    if (location.hash.startsWith("#group:")) {
-      openGroup(location.hash.replace("#group:", ""));
-    }
+    // Group deep links: #group:{id}, ?group={id}, /group/{id} (via 404 rewrite)
+    (function openGroupFromDeepLink() {
+      var gid = null;
+      try {
+        if (location.hash && location.hash.indexOf("group:") >= 0) {
+          gid = location.hash.replace(/^#/, "").split("group:")[1].split("&")[0].split("?")[0];
+        }
+      } catch (e) {}
+      if (!gid) {
+        try { gid = new URLSearchParams(location.search).get("group"); } catch (e2) {}
+      }
+      if (!gid) {
+        try {
+          var path = (location.pathname || "").replace(/\/+$/, "");
+          var m = path.match(/\/group\/([0-9a-fA-F-]{8,})(?:\/|$)/);
+          if (m) gid = m[1];
+        } catch (e3) {}
+      }
+      if (gid) {
+        setTimeout(function () { try { openGroup(gid); } catch (e4) {} }, 200);
+      }
+    })();
     if (location.hash.startsWith("#conv:") && page === "messages") {
       var cid = location.hash.replace("#conv:", "").split("&")[0].split("?")[0];
       setTimeout(function () { if (window.openConversation) openConversation(cid); }, 350);

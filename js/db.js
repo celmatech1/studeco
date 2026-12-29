@@ -24,7 +24,9 @@ const StudeCoDB = (function () {
     const provider = (s.PROVIDER || 'auto').toLowerCase();
     if (provider === 'supabase') return false;
     if (provider === 'r2') return true;
-    // auto
+    // auto: prefer R2 when API_BASE is configured (control plane returns publicUrl)
+    const api = (cfg().API_BASE_URL || '').replace(/\/$/, '');
+    if (api && !api.includes('YOUR_')) return true;
     return !!(s.PUBLIC_BASE_URL && !String(s.PUBLIC_BASE_URL).includes('YOUR_'));
   }
 
@@ -58,37 +60,45 @@ const StudeCoDB = (function () {
       const token = await getAccessToken();
       if (!token) throw new Error('Not authenticated');
 
+      // Match Android StoragePresignRequest + live control plane /api/storage/presign
+      const body = {
+        folder: folder || 'uploads',
+        filename: (file && file.name) || path || 'file.bin',
+        contentType: type,
+        contentLength: (file && typeof file.size === 'number') ? file.size : undefined,
+        groupId: groupId || undefined
+      };
+      if (path) body.key = path;
+
       const presignRes = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer ' + token
         },
-        body: JSON.stringify({
-          folder: folder || 'uploads',
-          filename: file.name || path || 'file.bin',
-          contentType: type,
-          key: path || undefined,
-          groupId: groupId || undefined
-        })
+        body: JSON.stringify(body)
       });
       const presign = await presignRes.json().catch(() => ({}));
       if (!presignRes.ok) {
-        throw new Error(presign.error || ('Presign failed (' + presignRes.status + ')'));
+        const code = presign.code ? (' [' + presign.code + ']') : '';
+        throw new Error((presign.error || ('Presign failed (' + presignRes.status + ')')) + code);
       }
-      if (!presign.uploadUrl || !presign.publicUrl) {
+      const uploadUrl = presign.uploadUrl || presign.upload_url;
+      const publicUrl = presign.publicUrl || presign.public_url;
+      const signedType = presign.contentType || type;
+      if (!uploadUrl || !publicUrl) {
         throw new Error('Invalid presign response from server');
       }
 
-      const putRes = await fetch(presign.uploadUrl, {
+      const putRes = await fetch(uploadUrl, {
         method: 'PUT',
-        headers: { 'Content-Type': type },
+        headers: { 'Content-Type': signedType },
         body: file
       });
       if (!putRes.ok) {
         throw new Error('Upload to Cloudflare R2 failed (' + putRes.status + ')');
       }
-      return presign.publicUrl;
+      return publicUrl;
     }
 
     // Fallback: Supabase Storage bucket "avatars"
@@ -112,7 +122,7 @@ const StudeCoDB = (function () {
   }
 
   // ---------- POSTS ----------
-  async function getPosts({ visibility = 'institution', limit = 20, offset = 0, groupId = null, search = null } = {}) {
+  async function getPosts({ visibility = 'public', limit = 20, offset = 0, groupId = null, search = null } = {}) {
     const c = client();
     const u = user();
     if (!c) return [];
@@ -120,7 +130,7 @@ const StudeCoDB = (function () {
     let q = c.from('posts').select(`
       id, content, post_type, visibility, likes_count, comments_count, created_at,
       institution, education_level, programme, group_id,
-      author:profiles!author_id (id, full_name, avatar_url, institution, programme, education_level, is_public)
+      author:profiles!author_id (id, full_name, avatar_url, institution, programme, education_level, is_public, is_verified, email_verified, institution_verified)
     `).order('created_at', { ascending: false }).range(offset, offset + limit - 1);
 
     if (groupId) {
@@ -131,13 +141,13 @@ const StudeCoDB = (function () {
       q = q.is('group_id', null);
       if (visibility === 'public') {
         q = q.eq('visibility', 'public');
-        if (u?.educationLevel) q = q.eq('education_level', u.educationLevel);
+        if (viewerEducationLevel()) q = q.eq('education_level', viewerEducationLevel());
       } else if (visibility === 'institution' && u?.institution) {
         q = q.eq('visibility', 'institution').eq('institution', u.institution);
-        if (u.educationLevel) q = q.eq('education_level', u.educationLevel);
+        if (viewerEducationLevel()) q = q.eq('education_level', viewerEducationLevel());
       } else if (visibility === 'programme' && u?.programme) {
         q = q.eq('programme', u.programme);
-        if (u.educationLevel) q = q.eq('education_level', u.educationLevel);
+        if (viewerEducationLevel()) q = q.eq('education_level', viewerEducationLevel());
       }
     }
     if (search) q = q.ilike('content', `%${search}%`);
@@ -317,10 +327,15 @@ const StudeCoDB = (function () {
       const { data: p } = await c.from('posts').select('group_id').eq('id', postId).maybeSingle();
       groupId = p && p.group_id;
     } catch (e) {}
-    const origin = (cfg().SITE_URL || (typeof window !== 'undefined' ? window.location.origin : '')) || '';
+    // Canonical deep links (match Android https://studeco.space/post/{id} and /group/{id})
+    const origin = (
+      (cfg().SITE_URL && !String(cfg().SITE_URL).includes('YOUR_'))
+        ? String(cfg().SITE_URL)
+        : (cfg().OFFICIAL_WEBSITE || (typeof window !== 'undefined' ? window.location.origin : 'https://studeco.space'))
+    ).replace(/\/$/, '');
     const url = groupId
-      ? (origin + '/communities#group:' + groupId + '&post:' + postId)
-      : (origin + '/post.html?id=' + encodeURIComponent(postId));
+      ? (origin + '/group/' + encodeURIComponent(groupId) + '?post=' + encodeURIComponent(postId))
+      : (origin + '/post/' + encodeURIComponent(postId));
     return { url, postId, groupId };
   }
 
@@ -384,8 +399,9 @@ const StudeCoDB = (function () {
     await assertUploadAllowed('post');
     requireActive();
     if (!file || !file.type.startsWith('image/')) throw new Error('Only image files are allowed');
-    if (file.size > 3 * 1024 * 1024) throw new Error('Image must be under 3 MB');
-    return uploadFileToCloud(file, { folder: 'posts', contentType: file.type });
+    if (file.size > 10 * 1024 * 1024) throw new Error('Image must be under 10 MB');
+    // Align with Android StorageUploadHelper bucket: post-images
+    return uploadFileToCloud(file, { folder: 'post-images', contentType: file.type });
   }
 
   async function addComment(postId, content, parentId = null) {
@@ -395,7 +411,7 @@ const StudeCoDB = (function () {
     const row = { post_id: postId, author_id: u.id, content };
     if (parentId) row.parent_id = parentId;
     const { data, error } = await c.from('post_comments').insert(row)
-      .select(`*, author:profiles!author_id (full_name, avatar_url)`).single();
+      .select(`*, author:profiles!author_id (id, full_name, avatar_url, is_verified, email_verified, institution_verified)`).single();
     if (error) throw error;
     return data;
   }
@@ -404,7 +420,7 @@ const StudeCoDB = (function () {
     const c = client();
     if (!c) return [];
     const { data } = await c.from('post_comments')
-      .select(`*, author:profiles!author_id (id, full_name, avatar_url)`)
+      .select(`*, author:profiles!author_id (id, full_name, avatar_url, is_verified, email_verified, institution_verified)`)
       .eq('post_id', postId).order('created_at', { ascending: true });
     return data || [];
   }
@@ -413,48 +429,48 @@ const StudeCoDB = (function () {
   async function searchStudents(query, educationLevel) {
     const c = client();
     if (!c || !query) return [];
-    // Prefer is_public (web RLS); also select is_profile_private for app parity filtering
-    let q = c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, is_profile_private, last_seen, last_seen_at, is_online')
-      .eq('is_public', true).ilike('full_name', `%${query}%`).limit(20);
-    if (educationLevel) q = q.eq('education_level', educationLevel);
+    // ALWAYS scope to the viewer's education track (secondary vs university never mixed)
+    const level = normalizeEducationLevel(educationLevel) || viewerEducationLevel();
+    let q = c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, is_profile_private, last_seen, last_seen_at, is_online, is_verified, email_verified, institution_verified')
+      .eq('is_public', true).ilike('full_name', `%${query}%`).limit(40);
+    if (level) q = q.eq('education_level', level);
     const { data, error } = await q;
+    let rows = data || [];
     if (error && /is_profile_private|column/i.test(error.message || '')) {
-      const fallback = await c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online')
-        .eq('is_public', true).ilike('full_name', `%${query}%`).limit(20);
-      return (fallback.data || []).filter(function (p) { return p && p.is_public !== false; });
+      const fallback = await c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online, is_verified, email_verified')
+        .eq('is_public', true).ilike('full_name', `%${query}%`).limit(40);
+      rows = fallback.data || [];
+      if (level) {
+        const fb2 = await c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online, is_verified, email_verified')
+          .eq('is_public', true).eq('education_level', level).ilike('full_name', `%${query}%`).limit(40);
+        rows = fb2.data || rows;
+      }
     }
-    return (data || []).filter(function (p) {
-      if (!p) return false;
-      if (p.is_profile_private === true) return false;
-      return p.is_public !== false;
-    });
+    // Client-side hard filter so tracks never mix even if a row slips through
+    return (rows || []).filter(function (p) {
+      if (!p || p.is_public === false) return false;
+      if (!level) return true;
+      return normalizeEducationLevel(p.education_level) === level;
+    }).slice(0, 20);
   }
 
   async function searchPosts(query, educationLevel) {
-    const c = client(); const u = user();
+    const c = client();
     if (!c || !query) return [];
+    const level = normalizeEducationLevel(educationLevel) || viewerEducationLevel();
     let q = c.from('posts').select(`
       id, content, post_type, visibility, likes_count, comments_count, created_at,
       institution, education_level, programme, group_id,
-      author:profiles!author_id (id, full_name, avatar_url, institution, programme)
-    `).ilike('content', `%${query}%`).order('created_at', { ascending: false }).limit(25);
-    if (educationLevel) q = q.eq('education_level', educationLevel);
-    // Prefer non-group posts in global search (group content is membership-gated)
-    q = q.is('group_id', null);
+      author:profiles!author_id (id, full_name, avatar_url, institution, programme, is_verified, email_verified, institution_verified)
+    `).is('group_id', null).ilike('content', `%${query}%`).order('created_at', { ascending: false }).limit(25);
+    if (level) q = q.eq('education_level', level);
     const { data, error } = await q;
     if (error) { console.error(error); return []; }
-    return (data || []).filter(p => p && p.is_deleted !== true);
-  }
-
-  async function getPublicProfile(userId) {
-    const c = client();
-    if (!c) return null;
-    const { data } = await c.from('profiles').select('*').eq('id', userId).single();
-    if (!data) return null;
-    const isSelf = data.id === (user() && user().id);
-    const isPrivate = data.is_profile_private === true || data.is_public === false;
-    if (isPrivate && !isSelf) return null;
-    return data;
+    return (data || []).filter(function (p) {
+      if (!p || p.is_deleted) return false;
+      if (!level) return true;
+      return normalizeEducationLevel(p.education_level) === level;
+    });
   }
 
   // ---------- GROUPS ----------
@@ -965,7 +981,7 @@ const StudeCoDB = (function () {
       const conv = row.conversation;
       if (!conv) continue;
       const { data: members } = await c.from('conversation_members')
-        .select(`user:profiles!user_id (id, full_name, avatar_url, last_seen)`)
+        .select(`user:profiles!user_id (id, full_name, avatar_url, last_seen, last_seen_at, is_online)`)
         .eq('conversation_id', conv.id);
       const others = (members || []).map(m => m.user).filter(u2 => u2 && u2.id !== u.id);
       // last message preview
@@ -1107,12 +1123,13 @@ const StudeCoDB = (function () {
     await assertUploadAllowed('chat');
     requireActive();
     if (!file) throw new Error('No file');
-    if (file.size > 5 * 1024 * 1024) throw new Error('File must be under 5 MB');
+    if (file.size > 20 * 1024 * 1024) throw new Error('File must be under 20 MB');
     const isImage = file.type.startsWith('image/');
     const isDoc = /pdf|msword|officedocument|text\//.test(file.type) || /\.(pdf|doc|docx|txt)$/i.test(file.name);
     if (!isImage && !isDoc) throw new Error('Only images or documents (PDF/DOC) allowed');
+    // Align with Android StorageUploadHelper bucket: chat-attachments
     const url = await uploadFileToCloud(file, {
-      folder: 'chat',
+      folder: 'chat-attachments',
       contentType: file.type || 'application/octet-stream'
     });
     return { url, type: isImage ? 'image' : 'document', name: file.name };
@@ -1253,8 +1270,9 @@ const StudeCoDB = (function () {
     if (!allowed.test(file.type) && !/\.(pdf|png|jpe?g|gif|webp|doc|docx|ppt|pptx|txt)$/i.test(file.name)) {
       throw new Error('Unsupported file type');
     }
+    // Align with Android StorageUploadHelper bucket: study-resources
     const url = await uploadFileToCloud(file, {
-      folder: 'resources',
+      folder: 'study-resources',
       contentType: file.type || 'application/octet-stream'
     });
     return { url, mime: file.type, size: file.size, name: file.name };
@@ -1521,7 +1539,7 @@ const StudeCoDB = (function () {
     const { data, error } = await c.from('posts').select(`
       id, content, post_type, visibility, likes_count, comments_count, created_at,
       institution, education_level, programme, group_id, image_url, link_url, edited_at, is_deleted,
-      author:profiles!author_id (id, full_name, avatar_url, institution, programme, education_level)
+      author:profiles!author_id (id, full_name, avatar_url, institution, programme, education_level, is_verified, email_verified, institution_verified)
     `).eq('id', postId).maybeSingle();
     if (error || !data || data.is_deleted) return null;
     return data;
@@ -1689,7 +1707,7 @@ const StudeCoDB = (function () {
 
   return {
     submitReport, getFeatureFlags, isFeatureEnabled, assertUploadAllowed, deletePost, adminDeletePost, deleteComment, requestProfileChange, markNotificationRead,
-    getPosts, getPostById, createPost, toggleLike, hasLiked, getMyReactionMap, addComment, getComments,
+    normalizeEducationLevel, viewerEducationLevel, getPosts, getPostById, createPost, toggleLike, hasLiked, getMyReactionMap, addComment, getComments,
     toggleBookmark, getMyBookmarks, isBookmarked, getBookmarkMap, sharePost,
     updatePost, softDeletePost, uploadPostImage, uploadFileToCloud,
     searchStudents, searchPosts, getPublicProfile,

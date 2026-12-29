@@ -1,40 +1,116 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-MW">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#1a56db">
   <meta name="robots" content="noindex, follow">
-  <meta name="description" content="Page not found on Stude-Co – student digital campus by Celma Tech in Malawi.">
+  <meta name="description" content="Page not found on Stude-Co. Return to the student digital campus or open a shared post, group or profile link.">
   <title>Page not found | Stude-Co</title>
   <base href="/">
-  <link rel="stylesheet" href="css/styles.css">
   <link rel="icon" href="assets/logo-sm.png" type="image/png">
+  <link rel="stylesheet" href="css/styles.css">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!--
+    GitHub Pages: unknown paths land here.
+    Deep links from the Android app (/post/{id}, /group/{id}, /user/{id}) are rewritten
+    client-side so shared content opens correctly.
+  -->
+  <script>
+  (function () {
+    try {
+      var path = (location.pathname || "").replace(/\/+$/, "") || "/";
+      var parts = path.split("/").filter(Boolean);
+      var known = {
+        post: 1, p: 1, group: 1, communities: 1, messages: 1, study: 1, ai: 1,
+        planner: 1, marketplace: 1, opportunities: 1, profile: 1, user: 1,
+        dashboard: 1, home: 1, download: 1, login: 1, signup: 1, about: 1
+      };
+      var i = 0;
+      if (parts.length >= 2 && !known[parts[0]] && known[parts[1]]) i = 1;
+      var head = (parts[i] || "").toLowerCase();
+      var id = parts[i + 1] || "";
+      id = String(id).split("?")[0].split("#")[0];
+      var q = location.search || "";
+      var h = location.hash || "";
+      function go(url) { location.replace(url); }
+
+      if ((head === "post" || head === "p") && id && id.length >= 8) {
+        try { sessionStorage.setItem("studeco_pending_post_id", id); } catch (e) {}
+        go("/post.html?id=" + encodeURIComponent(id) + (q ? "&" + q.replace(/^\?/, "") : "") + h);
+        return;
+      }
+      if (head === "group" && id) {
+        go("/communities.html#group:" + encodeURIComponent(id));
+        return;
+      }
+      if ((head === "user" || head === "profile") && id && id.length >= 8 && id.indexOf(".") < 0) {
+        go("/profile.html?user=" + encodeURIComponent(id));
+        return;
+      }
+      var map = {
+        communities: "/communities.html",
+        messages: "/messages.html",
+        study: "/study.html",
+        ai: "/ai.html",
+        planner: "/planner.html",
+        marketplace: "/marketplace.html",
+        opportunities: "/opportunities.html",
+        profile: "/profile.html",
+        dashboard: "/dashboard.html",
+        home: "/dashboard.html",
+        download: "/download.html",
+        login: "/login.html",
+        signup: "/signup.html",
+        about: "/about.html"
+      };
+      if (map[head]) {
+        go(map[head] + q + h);
+        return;
+      }
+    } catch (e) {}
+  })();
+  </script>
   <style>
     :root {
       --nf-blue: #1a56db;
+      --nf-blue-dark: #1e429f;
       --nf-green: #0e9f6e;
+      --nf-bg: #f3f4f6;
+      --nf-card: #ffffff;
+      --nf-text: #1f2a37;
+      --nf-muted: #6b7280;
+      --nf-border: #e5e7eb;
     }
-    body { margin: 0; font-family: Inter, system-ui, sans-serif; background: #f3f4f6; color: #1f2a37; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, sans-serif;
+      background: var(--nf-bg);
+      color: var(--nf-text);
+      line-height: 1.5;
+    }
+    a { color: var(--nf-blue); text-decoration: none; }
+    a:hover { text-decoration: underline; }
     .nf-shell { min-height: 100vh; display: flex; flex-direction: column; }
     .nf-top {
-      background: #fff;
-      border-bottom: 1px solid #e5e7eb;
-      padding: 0.85rem 1.25rem;
+      background: var(--nf-card);
+      border-bottom: 1px solid var(--nf-border);
+      padding: 0.9rem 1.25rem;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 1rem;
+      flex-wrap: wrap;
     }
     .nf-brand {
       display: inline-flex;
       align-items: center;
       gap: 0.55rem;
-      text-decoration: none;
-      color: inherit;
       font-weight: 800;
       letter-spacing: -0.02em;
+      color: inherit;
+      text-decoration: none;
     }
     .nf-brand img { width: 32px; height: 32px; border-radius: 8px; }
     .nf-top-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
@@ -42,28 +118,28 @@
       flex: 1;
       display: grid;
       place-items: center;
-      padding: 2rem 1.25rem 3rem;
+      padding: 2.5rem 1.25rem 3rem;
       background:
-        radial-gradient(ellipse 70% 45% at 15% 0%, rgba(26,86,219,.12), transparent 55%),
+        radial-gradient(ellipse 70% 45% at 12% 0%, rgba(26,86,219,.12), transparent 55%),
         radial-gradient(ellipse 55% 40% at 100% 100%, rgba(14,159,110,.1), transparent 50%),
-        #f3f4f6;
+        var(--nf-bg);
     }
     .nf-panel {
       width: 100%;
-      max-width: 640px;
-      background: #fff;
-      border: 1px solid #e5e7eb;
+      max-width: 680px;
+      background: var(--nf-card);
+      border: 1px solid var(--nf-border);
       border-radius: 22px;
       box-shadow: 0 18px 50px rgba(15,23,42,.08);
       overflow: hidden;
     }
     .nf-hero {
-      padding: 2rem 1.75rem 1.25rem;
+      padding: 2.25rem 1.75rem 1.5rem;
       text-align: center;
       border-bottom: 1px solid #f3f4f6;
     }
     .nf-code {
-      font-size: clamp(3.2rem, 10vw, 4.5rem);
+      font-size: clamp(3rem, 10vw, 4.25rem);
       font-weight: 800;
       letter-spacing: -0.06em;
       line-height: 1;
@@ -79,98 +155,141 @@
       letter-spacing: -0.03em;
     }
     .nf-hero p {
-      margin: 0 auto;
+      margin: 0 auto 1.25rem;
       max-width: 34rem;
-      color: #6b7280;
-      line-height: 1.55;
+      color: var(--nf-muted);
       font-size: 0.98rem;
     }
     .nf-actions {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.6rem;
+      gap: 0.55rem;
       justify-content: center;
-      margin-top: 1.35rem;
     }
-    .nf-actions .btn { min-width: 148px; justify-content: center; }
-    .nf-body { padding: 1.25rem 1.5rem 1.5rem; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0.6rem 1.1rem;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      text-decoration: none !important;
+      transition: background .15s, border-color .15s, color .15s;
+    }
+    .btn-primary {
+      background: var(--nf-blue);
+      color: #fff !important;
+    }
+    .btn-primary:hover { background: var(--nf-blue-dark); }
+    .btn-outline {
+      background: #fff;
+      border-color: var(--nf-border);
+      color: var(--nf-text) !important;
+    }
+    .btn-outline:hover { border-color: #c5cbd3; background: #f9fafb; }
+    .nf-body { padding: 1.35rem 1.5rem 1.75rem; }
     .nf-body h2 {
-      margin: 0 0 0.75rem;
+      margin: 0 0 0.85rem;
       font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
       text-transform: uppercase;
-      letter-spacing: 0.1em;
-      color: #6b7280;
+      color: var(--nf-muted);
     }
     .nf-grid {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
       gap: 0.65rem;
     }
-    @media (max-width: 560px) { .nf-grid { grid-template-columns: 1fr; } }
     .nf-link {
-      display: flex;
-      flex-direction: column;
-      gap: 0.15rem;
-      padding: 0.85rem 1rem;
-      border: 1px solid #e5e7eb;
+      display: block;
+      padding: 0.85rem 0.95rem;
+      border: 1px solid var(--nf-border);
       border-radius: 12px;
-      text-decoration: none;
+      background: #fafbfc;
       color: inherit;
-      transition: border-color .15s, background .15s, box-shadow .15s;
+      text-decoration: none !important;
+      transition: border-color .15s, box-shadow .15s, background .15s;
     }
     .nf-link:hover {
       border-color: #bfdbfe;
-      background: #f8fbff;
+      background: #f0f7ff;
       box-shadow: 0 4px 14px rgba(26,86,219,.08);
     }
-    .nf-link strong { font-size: 0.95rem; }
-    .nf-link span { font-size: 0.8rem; color: #6b7280; }
+    .nf-link strong {
+      display: block;
+      font-size: 0.92rem;
+      margin-bottom: 0.15rem;
+      color: var(--nf-text);
+    }
+    .nf-link span {
+      font-size: 0.8rem;
+      color: var(--nf-muted);
+    }
+    .nf-note {
+      margin-top: 1.15rem;
+      padding: 0.85rem 1rem;
+      border-radius: 12px;
+      background: #eef4ff;
+      border: 1px solid #dbe7fe;
+      font-size: 0.86rem;
+      color: #1e3a8a;
+    }
     .nf-foot {
       text-align: center;
       padding: 1rem 1.25rem 1.5rem;
-      font-size: 0.85rem;
-      color: #6b7280;
+      font-size: 0.82rem;
+      color: var(--nf-muted);
     }
-    .nf-foot a { color: var(--nf-blue); font-weight: 600; text-decoration: none; }
+    .nf-foot a { font-weight: 600; }
   </style>
 </head>
 <body>
   <div class="nf-shell">
     <header class="nf-top">
       <a class="nf-brand" href="/">
-        <img src="assets/logo-sm.png" alt="" onerror="this.style.display='none'">
+        <img src="assets/logo-sm.png" alt="" width="32" height="32" onerror="this.style.display='none'">
         <span>Stude-Co</span>
       </a>
       <div class="nf-top-actions">
-        <a class="btn btn-outline btn-sm" href="login">Log in</a>
-        <a class="btn btn-primary btn-sm" href="signup">Sign up</a>
+        <a class="btn btn-outline" href="login">Log in</a>
+        <a class="btn btn-primary" href="signup">Join free</a>
       </div>
     </header>
 
     <main class="nf-main">
       <div class="nf-panel">
         <div class="nf-hero">
-          <div class="nf-code" aria-hidden="true">404</div>
-          <h1>This page isn’t on the campus map</h1>
+          <div class="nf-code">404</div>
+          <h1>This page isn’t available</h1>
           <p>
-            The link may be broken, outdated, or mistyped. Don’t worry — your student network is still here.
-            Head back to the dashboard, sign in, or get the Android app.
+            The link may be broken, outdated, or typed incorrectly.
+            Shared posts and groups from the app are routed automatically when the path is valid.
           </p>
           <div class="nf-actions">
             <a class="btn btn-primary" href="dashboard">Go to dashboard</a>
-            <a class="btn btn-outline" href="login">Log in</a>
-            <a class="btn btn-outline" href="download">Download app</a>
+            <a class="btn btn-outline" href="/">Homepage</a>
+            <a class="btn btn-outline" href="download">Download Android app</a>
           </div>
         </div>
         <div class="nf-body">
           <h2>Helpful places</h2>
           <div class="nf-grid">
-            <a class="nf-link" href="/"><strong>Homepage</strong><span>What Stude-Co is about</span></a>
+            <a class="nf-link" href="/"><strong>Homepage</strong><span>About Stude-Co</span></a>
             <a class="nf-link" href="signup"><strong>Create account</strong><span>Join free in minutes</span></a>
-            <a class="nf-link" href="download"><strong>Android app</strong><span>Official APK · Celma Tech</span></a>
-            <a class="nf-link" href="about"><strong>About</strong><span>Built in Malawi for students</span></a>
-            <a class="nf-link" href="messages"><strong>Messages</strong><span>Campus chats</span></a>
-            <a class="nf-link" href="mailto:support.studeco@gmail.com"><strong>Support</strong><span>support.studeco@gmail.com</span></a>
+            <a class="nf-link" href="download"><strong>Android app</strong><span>studeco.space/download</span></a>
+            <a class="nf-link" href="about"><strong>About</strong><span>Built for Malawi students</span></a>
+            <a class="nf-link" href="login"><strong>Log in</strong><span>Web, PWA or app account</span></a>
+            <a class="nf-link" href="mailto:support@studeco.space"><strong>Support</strong><span>support@studeco.space</span></a>
+          </div>
+          <div class="nf-note">
+            Shared post links look like <strong>/post/&lt;id&gt;</strong>.
+            Group links look like <strong>/group/&lt;id&gt;</strong>.
+            If a shared link fails, open it again from the app or contact
+            <a href="mailto:support@studeco.space">support@studeco.space</a>.
           </div>
         </div>
       </div>
@@ -178,7 +297,8 @@
 
     <footer class="nf-foot">
       <strong>Stude-Co</strong> · Celma Tech · Malawi ·
-      <a href="download">Get the app</a>
+      <a href="download">Get the app</a> ·
+      <a href="mailto:support@studeco.space">support@studeco.space</a>
     </footer>
   </div>
 </body>

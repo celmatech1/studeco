@@ -10,7 +10,32 @@ const router = express.Router();
 const { requireAuth } = require('../middleware/auth');
 const r2 = require('../services/r2');
 
-const ALLOWED_FOLDERS = new Set(['posts', 'chat', 'resources', 'avatar', 'avatars', 'groups']);
+// Canonical folders match Android StorageUploadHelper + admin-dashboard/lib/storage.js
+// Legacy short names kept as aliases so older web clients still work.
+const ALLOWED_FOLDERS = new Set([
+  'post-images',
+  'post-videos',
+  'study-resources',
+  'chat-attachments',
+  'marketplace-images',
+  'avatars',
+  'avatar',
+  'groups',
+  'group-icons',
+  'ai-attachments',
+  'uploads',
+  // legacy aliases
+  'posts',
+  'chat',
+  'resources'
+]);
+
+const FOLDER_ALIASES = {
+  posts: 'post-images',
+  chat: 'chat-attachments',
+  resources: 'study-resources',
+  avatar: 'avatars'
+};
 
 function sanitizeSegment(s) {
   return String(s || '')
@@ -29,7 +54,8 @@ function buildKey(userId, body) {
     throw err;
   }
 
-  const folder = sanitizeSegment(body.folder || 'uploads') || 'uploads';
+  let folder = sanitizeSegment(body.folder || 'uploads') || 'uploads';
+  if (FOLDER_ALIASES[folder]) folder = FOLDER_ALIASES[folder];
   if (!ALLOWED_FOLDERS.has(folder) && folder !== 'uploads') {
     const err = new Error('Folder not allowed');
     err.status = 400;
@@ -41,13 +67,13 @@ function buildKey(userId, body) {
   const stamp = Date.now();
 
   if (folder === 'avatar' || folder === 'avatars') {
-    return `${userId}/avatar.${ext}`;
+    return `${userId}/avatars/avatar_${stamp}.${ext}`;
   }
-  if (folder === 'groups' && body.groupId) {
+  if ((folder === 'groups' || folder === 'group-icons') && body.groupId) {
     const gid = sanitizeSegment(body.groupId);
     return `groups/${gid}/avatar.${ext}`;
   }
-  return `${userId}/${folder}/${stamp}.${ext}`;
+  return `${userId}/${folder}/${stamp}_${sanitizeSegment(rawName.replace(/\.[^.]+$/, '') || 'file') || 'file'}.${ext}`;
 }
 
 router.get('/storage/status', (_req, res) => {

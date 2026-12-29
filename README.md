@@ -113,7 +113,7 @@ Replace `support@studeco.example` across pages before launch.
 Listed universities require the email to contain the institution token (e.g. `kuhes`, `mubas`).  
 Secondary students and “Other” may use any email.  
 
-Support: support.studeco@gmail.com · +265 896 144 664  
+Support: support@studeco.space · +265 896 144 664  
 
 SQL order now includes: schema-v2 → fix-rls-v2 → schema-v3-admin → schema-v4-extras  
 

@@ -4007,3 +4007,30 @@ body:has(.dashboard):has(.studeco-dl-banner:not(.is-hidden)) .sidebar {
   bottom: auto;
 }
 
+
+
+/* ---- Verified badge (email / institution verified) ---- */
+.verified-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #1a56db;
+  vertical-align: middle;
+  margin-left: 0.15rem;
+  line-height: 1;
+}
+.verified-badge svg { display: block; }
+.verified-text {
+  color: #1a56db;
+  font-weight: 600;
+  font-size: 0.85em;
+}
+.post-link {
+  color: #1a56db;
+  text-decoration: underline;
+  word-break: break-word;
+}
+.post-link:hover { color: #1e429f; }
+.feed-link-row { margin-top: 0.5rem; font-size: 0.9rem; }
+.feed-author .verified-badge { margin-left: 0.2rem; }
+.comment-author-btn .verified-badge { margin-left: 0.15rem; }

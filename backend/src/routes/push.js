@@ -26,7 +26,7 @@ function vapidConfigured() {
 function ensureVapid() {
   if (!vapidConfigured()) return false;
   webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || 'mailto:support.studeco@gmail.com',
+    process.env.VAPID_SUBJECT || 'mailto:support@studeco.space',
     process.env.VAPID_PUBLIC_KEY,
     process.env.VAPID_PRIVATE_KEY
   );
