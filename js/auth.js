@@ -67,19 +67,42 @@ const StudeCoAuth = (function () {
     return data;
   }
 
+  /** Normalise country so web (MW) and app (Malawi) stay consistent. */
+  function normaliseCountry(value, fallback) {
+    var raw = (value != null && String(value).trim() !== '') ? String(value).trim() : (fallback || 'Malawi');
+    var upper = raw.toUpperCase();
+    if (upper === 'MW' || upper === 'MALAWI') return 'Malawi';
+    return raw;
+  }
+
+  /**
+   * Resolve privacy from either column.
+   * Canonical: is_public (web RLS) and is_profile_private (Android) stay inverse of each other.
+   */
+  function resolvePrivacy(p) {
+    if (!p) return { is_public: true, is_profile_private: false };
+    if (p.is_profile_private === true) return { is_public: false, is_profile_private: true };
+    if (p.is_profile_private === false) return { is_public: true, is_profile_private: false };
+    if (p.is_public === false) return { is_public: false, is_profile_private: true };
+    return { is_public: true, is_profile_private: false };
+  }
+
   function mapProfile(p, fallback = {}) {
+    var privacy = resolvePrivacy(p);
     return {
       id: p?.id || fallback.id,
       email: p?.email || fallback.email,
       fullName: p?.full_name || fallback.fullName || '',
       educationLevel: p?.education_level || fallback.educationLevel || null,
-      country: p?.country || fallback.country || 'MW',
+      country: normaliseCountry(p?.country, fallback.country || 'Malawi'),
       institution: p?.institution || fallback.institution || null,
       programme: p?.programme || fallback.programme || '',
       bio: p?.bio || '',
       avatar_url: p?.avatar_url || null,
       age: p?.age || null,
-      is_public: p?.is_public !== false,
+      is_public: privacy.is_public,
+      is_profile_private: privacy.is_profile_private,
+      show_email_on_profile: !!p?.show_email_on_profile,
       plan: p?.plan || 'free',
       role: p?.role || 'student',
       is_verified: !!p?.is_verified,
@@ -87,9 +110,11 @@ const StudeCoAuth = (function () {
       institution_verified: !!p?.institution_verified,
       pending_institution: p?.pending_institution || null,
       is_suspended: !!p?.is_suspended,
+      suspended_reason: p?.suspended_reason || null,
       is_minor: !!p?.is_minor,
+      ai_bonus_quota: p?.ai_bonus_quota != null ? Number(p.ai_bonus_quota) : 0,
       settings: p?.settings || {},
-      last_seen: p?.last_seen
+      last_seen: p?.last_seen || p?.last_seen_at || null
     };
   }
 
@@ -267,17 +292,30 @@ const StudeCoAuth = (function () {
     const allowed = {
       full_name: updates.fullName != null ? updates.fullName : updates.full_name,
       education_level: updates.educationLevel != null ? updates.educationLevel : updates.education_level,
-      country: updates.country,
+      country: updates.country != null ? normaliseCountry(updates.country) : undefined,
       institution: updates.institution,
       programme: updates.programme,
       bio: updates.bio,
       age: updates.age != null && updates.age !== '' ? parseInt(updates.age, 10) : undefined,
-      is_public: updates.is_public,
       avatar_url: updates.avatar_url,
       settings: updates.settings,
       last_seen: updates.last_seen,
+      show_email_on_profile: updates.show_email_on_profile,
       updated_at: new Date().toISOString()
     };
+
+    // Dual-write privacy so web RLS (is_public) and Android (is_profile_private) stay in sync
+    if (updates.is_public !== undefined || updates.is_profile_private !== undefined) {
+      var isPublic;
+      if (updates.is_public !== undefined) {
+        isPublic = !!updates.is_public;
+      } else {
+        isPublic = !updates.is_profile_private;
+      }
+      allowed.is_public = isPublic;
+      allowed.is_profile_private = !isPublic;
+    }
+
     Object.keys(allowed).forEach(k => {
       if (allowed[k] === undefined) delete allowed[k];
     });
@@ -499,12 +537,22 @@ const StudeCoAuth = (function () {
     const current = getCurrentUser();
     if (!c || !current) throw new Error('Not authenticated');
     if (file.size > 2 * 1024 * 1024) throw new Error('Image must be under 2 MB');
-    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
-    const path = `${current.id}/avatar.${ext}`;
-    const { error: upErr } = await c.storage.from('avatars').upload(path, file, { upsert: true, contentType: file.type });
-    if (upErr) throw upErr;
-    const { data: urlData } = c.storage.from('avatars').getPublicUrl(path);
-    const avatar_url = urlData.publicUrl + '?t=' + Date.now();
+    // Prefer shared R2 uploader when available (Cloudflare); else Supabase Storage
+    let avatar_url;
+    if (window.StudeCoDB && typeof window.StudeCoDB.uploadFileToCloud === 'function') {
+      avatar_url = await window.StudeCoDB.uploadFileToCloud(file, {
+        folder: 'avatar',
+        contentType: file.type || 'image/jpeg'
+      });
+    } else {
+      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
+      const path = `${current.id}/avatar.${ext}`;
+      const { error: upErr } = await c.storage.from('avatars').upload(path, file, { upsert: true, contentType: file.type });
+      if (upErr) throw upErr;
+      const { data: urlData } = c.storage.from('avatars').getPublicUrl(path);
+      avatar_url = urlData.publicUrl;
+    }
+    avatar_url = avatar_url + (avatar_url.includes('?') ? '&' : '?') + 't=' + Date.now();
     await c.from('profiles').update({ avatar_url, updated_at: new Date().toISOString() }).eq('id', current.id);
     const user = { ...current, avatar_url };
     saveLocal(user);

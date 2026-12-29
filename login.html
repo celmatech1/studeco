@@ -118,7 +118,9 @@
             location.href = 'verify-email.html';
             return;
           }
-          location.replace('dashboard');
+          var nextQ = new URLSearchParams(location.search).get('next');
+          if (nextQ && nextQ.charAt(0) === '/') location.replace(nextQ);
+          else location.replace('dashboard');
         }
       } catch (e) {}
     })();
@@ -146,7 +148,9 @@
           return;
         }
         if (result.success) {
+          var next = new URLSearchParams(location.search).get('next');
           if (result.needsCompletion) location.href = 'dashboard#complete-profile';
+          else if (next && next.charAt(0) === '/') location.href = next;
           else location.href = 'dashboard';
         } else showErr(result.message || 'Invalid email or password.');
       } catch (ex) { showErr(ex.message); }

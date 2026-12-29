@@ -13,6 +13,99 @@ const StudeCoDB = (function () {
     return u;
   }
 
+  // ---------- STORAGE (Cloudflare R2 via backend presign, Supabase fallback) ----------
+  function storageConfig() {
+    const c = cfg();
+    return c.STORAGE || {};
+  }
+
+  function useR2() {
+    const s = storageConfig();
+    const provider = (s.PROVIDER || 'auto').toLowerCase();
+    if (provider === 'supabase') return false;
+    if (provider === 'r2') return true;
+    // auto
+    return !!(s.PUBLIC_BASE_URL && !String(s.PUBLIC_BASE_URL).includes('YOUR_'));
+  }
+
+  async function getAccessToken() {
+    const c = client();
+    if (!c) return null;
+    try {
+      const { data } = await c.auth.getSession();
+      return data?.session?.access_token || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /**
+   * Upload a File/Blob to Cloudflare R2 (preferred) or Supabase Storage.
+   * @returns {Promise<string>} public URL
+   */
+  async function uploadFileToCloud(file, { folder, path, groupId, contentType } = {}) {
+    const u = requireActive();
+    const type = contentType || file.type || 'application/octet-stream';
+
+    if (useR2()) {
+      const c = cfg();
+      const s = storageConfig();
+      const base = (c.API_BASE_URL || '').replace(/\/$/, '');
+      if (!base || base.includes('YOUR_')) {
+        throw new Error('API_BASE_URL is required for Cloudflare R2 uploads. Set it in js/config.js');
+      }
+      const endpoint = (s.PRESIGN_ENDPOINT || (base + '/storage/presign'));
+      const token = await getAccessToken();
+      if (!token) throw new Error('Not authenticated');
+
+      const presignRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + token
+        },
+        body: JSON.stringify({
+          folder: folder || 'uploads',
+          filename: file.name || path || 'file.bin',
+          contentType: type,
+          key: path || undefined,
+          groupId: groupId || undefined
+        })
+      });
+      const presign = await presignRes.json().catch(() => ({}));
+      if (!presignRes.ok) {
+        throw new Error(presign.error || ('Presign failed (' + presignRes.status + ')'));
+      }
+      if (!presign.uploadUrl || !presign.publicUrl) {
+        throw new Error('Invalid presign response from server');
+      }
+
+      const putRes = await fetch(presign.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': type },
+        body: file
+      });
+      if (!putRes.ok) {
+        throw new Error('Upload to Cloudflare R2 failed (' + putRes.status + ')');
+      }
+      return presign.publicUrl;
+    }
+
+    // Fallback: Supabase Storage bucket "avatars"
+    const c = client();
+    if (!c) throw new Error('Not authenticated');
+    const objectPath = path || `${u.id}/${folder || 'uploads'}/${Date.now()}.bin`;
+    const { error: upErr } = await c.storage.from('avatars').upload(objectPath, file, {
+      upsert: true,
+      contentType: type
+    });
+    if (upErr) throw upErr;
+    const { data: urlData } = c.storage.from('avatars').getPublicUrl(objectPath);
+    return urlData.publicUrl;
+  }
+
+
+
   function eduFilter(q, level) {
     if (level) q = q.eq('education_level', level);
     return q;
@@ -73,6 +166,9 @@ const StudeCoDB = (function () {
     const c = client();
     const u = requireActive();
     if (!c) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('allow_create_post', true))) {
+      throw new Error('Creating posts is temporarily disabled by the platform admin');
+    }
     const body = (content || '').trim();
     if (!body && !imageUrl) throw new Error('Post cannot be empty');
     if (body.length > 5000) throw new Error('Post is too long (max 5000 characters)');
@@ -147,15 +243,23 @@ const StudeCoDB = (function () {
 
   async function hasLiked(postId) {
     const c = client(); const u = user();
-    if (!c || !u) return false;
-    const { data } = await c.from('post_likes').select('post_id, reaction').eq('post_id', postId).eq('user_id', u.id).maybeSingle();
-    return data ? { liked: true, reaction: data.reaction || 'like' } : { liked: false, reaction: null };
+    if (!c || !u) return { liked: false, reaction: null };
+    // Prefer reaction column (app + Phase 1 schema); fall back if column missing
+    let { data, error } = await c.from('post_likes').select('post_id, reaction').eq('post_id', postId).eq('user_id', u.id).maybeSingle();
+    if (error && /reaction|column/i.test(error.message || '')) {
+      ({ data, error } = await c.from('post_likes').select('post_id').eq('post_id', postId).eq('user_id', u.id).maybeSingle());
+    }
+    if (error || !data) return { liked: false, reaction: null };
+    return { liked: true, reaction: data.reaction || 'like' };
   }
 
   async function getMyReactionMap(postIds) {
     const c = client(); const u = user();
     if (!c || !u || !postIds?.length) return {};
-    const { data } = await c.from('post_likes').select('post_id, reaction').eq('user_id', u.id).in('post_id', postIds);
+    let { data, error } = await c.from('post_likes').select('post_id, reaction').eq('user_id', u.id).in('post_id', postIds);
+    if (error && /reaction|column/i.test(error.message || '')) {
+      ({ data, error } = await c.from('post_likes').select('post_id').eq('user_id', u.id).in('post_id', postIds));
+    }
     const map = {};
     (data || []).forEach(r => { map[r.post_id] = r.reaction || 'like'; });
     return map;
@@ -278,17 +382,10 @@ const StudeCoDB = (function () {
 
   async function uploadPostImage(file) {
     await assertUploadAllowed('post');
-    const c = client();
-    const u = requireActive();
-    if (!c) throw new Error('Not authenticated');
+    requireActive();
     if (!file || !file.type.startsWith('image/')) throw new Error('Only image files are allowed');
     if (file.size > 3 * 1024 * 1024) throw new Error('Image must be under 3 MB');
-    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const path = `${u.id}/posts/${Date.now()}.${ext || 'jpg'}`;
-    const { error: upErr } = await c.storage.from('avatars').upload(path, file, { upsert: false, contentType: file.type });
-    if (upErr) throw upErr;
-    const { data: urlData } = c.storage.from('avatars').getPublicUrl(path);
-    return urlData.publicUrl;
+    return uploadFileToCloud(file, { folder: 'posts', contentType: file.type });
   }
 
   async function addComment(postId, content, parentId = null) {
@@ -316,11 +413,21 @@ const StudeCoDB = (function () {
   async function searchStudents(query, educationLevel) {
     const c = client();
     if (!c || !query) return [];
-    let q = c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online')
+    // Prefer is_public (web RLS); also select is_profile_private for app parity filtering
+    let q = c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, is_profile_private, last_seen, last_seen_at, is_online')
       .eq('is_public', true).ilike('full_name', `%${query}%`).limit(20);
     if (educationLevel) q = q.eq('education_level', educationLevel);
-    const { data } = await q;
-    return data || [];
+    const { data, error } = await q;
+    if (error && /is_profile_private|column/i.test(error.message || '')) {
+      const fallback = await c.from('profiles').select('id, full_name, avatar_url, institution, programme, education_level, is_public, last_seen, last_seen_at, is_online')
+        .eq('is_public', true).ilike('full_name', `%${query}%`).limit(20);
+      return (fallback.data || []).filter(function (p) { return p && p.is_public !== false; });
+    }
+    return (data || []).filter(function (p) {
+      if (!p) return false;
+      if (p.is_profile_private === true) return false;
+      return p.is_public !== false;
+    });
   }
 
   async function searchPosts(query, educationLevel) {
@@ -343,7 +450,10 @@ const StudeCoDB = (function () {
     const c = client();
     if (!c) return null;
     const { data } = await c.from('profiles').select('*').eq('id', userId).single();
-    if (!data || (data.is_public === false && data.id !== user()?.id)) return null;
+    if (!data) return null;
+    const isSelf = data.id === (user() && user().id);
+    const isPrivate = data.is_profile_private === true || data.is_public === false;
+    if (isPrivate && !isSelf) return null;
     return data;
   }
 
@@ -377,6 +487,9 @@ const StudeCoDB = (function () {
   async function createGroup({ name, description, groupType, requiresApproval, isInstitutionLevel, visibility, rules }) {
     const c = client(); const u = user();
     if (!c || !u) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('allow_create_community', true)) || !(await isFeatureEnabled('communities', true))) {
+      throw new Error('Creating communities is temporarily disabled by the platform admin');
+    }
     const instLevel = !!isInstitutionLevel || visibility === 'institution';
     const payload = {
       name, description, group_type: groupType || 'study',
@@ -992,22 +1105,17 @@ const StudeCoDB = (function () {
 
   async function uploadMessageAttachment(file) {
     await assertUploadAllowed('chat');
-    const c = client();
-    const u = requireActive();
-    if (!c) throw new Error('Not authenticated');
+    requireActive();
     if (!file) throw new Error('No file');
     if (file.size > 5 * 1024 * 1024) throw new Error('File must be under 5 MB');
     const isImage = file.type.startsWith('image/');
     const isDoc = /pdf|msword|officedocument|text\//.test(file.type) || /\.(pdf|doc|docx|txt)$/i.test(file.name);
     if (!isImage && !isDoc) throw new Error('Only images or documents (PDF/DOC) allowed');
-    const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const path = `${u.id}/chat/${Date.now()}.${ext || 'bin'}`;
-    const { error: upErr } = await c.storage.from('avatars').upload(path, file, {
-      upsert: false, contentType: file.type || 'application/octet-stream'
+    const url = await uploadFileToCloud(file, {
+      folder: 'chat',
+      contentType: file.type || 'application/octet-stream'
     });
-    if (upErr) throw upErr;
-    const { data: urlData } = c.storage.from('avatars').getPublicUrl(path);
-    return { url: urlData.publicUrl, type: isImage ? 'image' : 'document', name: file.name };
+    return { url, type: isImage ? 'image' : 'document', name: file.name };
   }
 
   
@@ -1060,6 +1168,12 @@ const StudeCoDB = (function () {
   async function createListing(listing) {
     const c = client(); const u = user();
     if (!c || !u) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('marketplace', true))) {
+      throw new Error('Marketplace is temporarily disabled by the platform admin');
+    }
+    if (!(await isFeatureEnabled('allow_create_listing', true))) {
+      throw new Error('Creating listings is temporarily disabled by the platform admin');
+    }
     const { data, error } = await c.from('marketplace_listings').insert({
       seller_id: u.id,
       title: listing.title,
@@ -1105,6 +1219,9 @@ const StudeCoDB = (function () {
     const c = client();
     const u = requireActive();
     if (!c) throw new Error('Not authenticated');
+    if (!(await isFeatureEnabled('resources', true))) {
+      throw new Error('Study Hub is temporarily disabled by the platform admin');
+    }
     if (!meta.title || !String(meta.title).trim()) throw new Error('Title required');
     const row = {
       uploader_id: u.id,
@@ -1129,23 +1246,18 @@ const StudeCoDB = (function () {
 
   async function uploadResourceFile(file) {
     await assertUploadAllowed('resource');
-    const c = client();
-    const u = requireActive();
-    if (!c) throw new Error('Not authenticated');
+    requireActive();
     if (!file) throw new Error('No file selected');
     if (file.size > 15 * 1024 * 1024) throw new Error('File must be under 15 MB');
     const allowed = /pdf|image\/|msword|officedocument|text\/plain|presentation/;
     if (!allowed.test(file.type) && !/\.(pdf|png|jpe?g|gif|webp|doc|docx|ppt|pptx|txt)$/i.test(file.name)) {
       throw new Error('Unsupported file type');
     }
-    const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const path = `${u.id}/resources/${Date.now()}.${ext || 'bin'}`;
-    const { error: upErr } = await c.storage.from('avatars').upload(path, file, {
-      upsert: false, contentType: file.type || 'application/octet-stream'
+    const url = await uploadFileToCloud(file, {
+      folder: 'resources',
+      contentType: file.type || 'application/octet-stream'
     });
-    if (upErr) throw upErr;
-    const { data: urlData } = c.storage.from('avatars').getPublicUrl(path);
-    return { url: urlData.publicUrl, mime: file.type, size: file.size, name: file.name };
+    return { url, mime: file.type, size: file.size, name: file.name };
   }
 
   async function toggleResourceBookmark(resourceId) {
@@ -1266,28 +1378,96 @@ const StudeCoDB = (function () {
   let _flagCache = null;
   let _flagCacheAt = 0;
 
+  /**
+   * Map admin live control plane (app_config) → web feature flag keys.
+   * Keys match Android AppConfigDto + control-plane mirror into feature_flags.
+   */
+  function mapAppConfigToFlags(appCfg, target) {
+    if (!appCfg || typeof appCfg !== 'object') return target;
+    const allowUp = appCfg.allow_uploads !== false;
+    target.marketplace = appCfg.feature_marketplace !== false;
+    target.messaging = appCfg.feature_messaging !== false;
+    target.planner = appCfg.feature_planner !== false;
+    target.aiTutor = appCfg.feature_ai_tutor !== false;
+    target.opportunities = appCfg.feature_opportunities !== false;
+    target.resources = appCfg.feature_study_hub !== false;
+    target.communities = appCfg.feature_communities !== false;
+    target.friends = appCfg.feature_communities !== false; // connections live under social/communities track
+    target.uploads_posts = allowUp && appCfg.allow_post_image_uploads !== false;
+    target.uploads_chat = allowUp && appCfg.allow_chat_attachments !== false;
+    target.uploads_resources = allowUp && appCfg.allow_study_hub_uploads !== false;
+    target.uploads_avatar = allowUp;
+    target.group_avatars = allowUp;
+    target.opportunity_user_posts = appCfg.allow_post_opportunity !== false;
+    target.notifications = appCfg.show_notifications_tab !== false;
+    target.notif_messages = appCfg.allow_in_app_notifications !== false;
+    target.notif_groups = appCfg.allow_in_app_notifications !== false;
+    target.notif_social = appCfg.allow_in_app_notifications !== false;
+    target.notif_admin = appCfg.allow_in_app_notifications !== false;
+    target.maintenance_mode = !!appCfg.maintenance_mode;
+    target.maintenance_message = appCfg.maintenance_message || '';
+    target.global_announcement_enabled = !!appCfg.global_announcement_enabled;
+    target.global_announcement_title = appCfg.global_announcement_title || '';
+    target.global_announcement_body = appCfg.global_announcement_body || '';
+    target.global_announcement_cta_url = appCfg.global_announcement_cta_url || '';
+    target.allow_create_post = appCfg.allow_create_post !== false;
+    target.allow_create_listing = appCfg.allow_create_listing !== false;
+    target.allow_create_community = appCfg.allow_create_community !== false;
+    target.allow_comments = appCfg.allow_comments !== false;
+    target.allow_registration = appCfg.allow_registration !== false;
+    target.allow_push_notifications = appCfg.allow_push_notifications !== false;
+    target._appConfig = appCfg;
+    return target;
+  }
+
+  async function fetchLiveConfigFromControlPlane() {
+    try {
+      const c = cfg();
+      const base = (c.CONTROL_PLANE_URL || c.API_BASE_URL || '').replace(/\/api\/?$/, '').replace(/\/$/, '');
+      if (!base || base.includes('YOUR_')) return null;
+      const res = await fetch(base + '/api/live-config', { method: 'GET' });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return json && json.config ? json.config : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   async function getFeatureFlags(force = false) {
     const now = Date.now();
-    if (!force && _flagCache && (now - _flagCacheAt) < 60000) return _flagCache;
+    if (!force && _flagCache && (now - _flagCacheAt) < 30000) return _flagCache;
     const c = client();
-    // Start from config defaults (email_verification true by default)
     const defaults = Object.assign({}, (cfg().FEATURES || {}));
-    if (!c) {
-      _flagCache = defaults;
-      _flagCacheAt = now;
-      return defaults;
-    }
     const map = Object.assign({}, defaults);
-    try {
-      const { data, error } = await c.from('feature_flags').select('key, enabled');
-      if (!error && Array.isArray(data)) {
-        data.forEach(function (f) {
-          if (f && f.key != null) map[f.key] = !!f.enabled;
-        });
+
+    // 1) Legacy feature_flags table (may be mirrored from app_config by admin API)
+    if (c) {
+      try {
+        const { data, error } = await c.from('feature_flags').select('key, enabled');
+        if (!error && Array.isArray(data)) {
+          data.forEach(function (f) {
+            if (f && f.key != null) map[f.key] = !!f.enabled;
+          });
+        }
+      } catch (e) {
+        console.warn('getFeatureFlags feature_flags:', e && e.message);
       }
-    } catch (e) {
-      console.warn('getFeatureFlags:', e && e.message);
+      // 2) Primary: app_config (same row admin dashboard edits)
+      try {
+        const { data: appCfg, error } = await c.from('app_config').select('*').eq('id', 'global').maybeSingle();
+        if (!error && appCfg) mapAppConfigToFlags(appCfg, map);
+      } catch (e2) {
+        console.warn('getFeatureFlags app_config:', e2 && e2.message);
+      }
     }
+
+    // 3) Control plane HTTP (works even if RLS blocks app_config for anon)
+    try {
+      const remote = await fetchLiveConfigFromControlPlane();
+      if (remote) mapAppConfigToFlags(remote, map);
+    } catch (e3) {}
+
     _flagCache = map;
     _flagCacheAt = now;
     return map;
@@ -1350,21 +1530,19 @@ const StudeCoDB = (function () {
   // ---------- GROUP AVATAR / INVITES / POLLS ----------
   async function uploadGroupAvatar(groupId, file) {
     const c = client();
-    const u = requireActive();
+    requireActive();
     if (!c) throw new Error('Not authenticated');
     if (!(await isFeatureEnabled('group_avatars'))) throw new Error('Group avatars are disabled by admin');
     if (!file) throw new Error('No image selected');
     if (file.size > 2 * 1024 * 1024) throw new Error('Image must be under 2 MB');
     const mem = await isGroupMember(groupId);
     if (!mem || (mem.role !== 'admin' && mem.role !== 'moderator')) throw new Error('Only group admins can set the photo');
-    const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const path = `groups/${groupId}/avatar.${ext || 'jpg'}`;
-    const { error: upErr } = await c.storage.from('avatars').upload(path, file, {
-      upsert: true, contentType: file.type || 'image/jpeg'
+    const publicUrl = await uploadFileToCloud(file, {
+      folder: 'groups',
+      groupId,
+      contentType: file.type || 'image/jpeg'
     });
-    if (upErr) throw upErr;
-    const { data: urlData } = c.storage.from('avatars').getPublicUrl(path);
-    const avatar_url = urlData.publicUrl + '?t=' + Date.now();
+    const avatar_url = publicUrl + (publicUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
     const { error } = await c.from('groups').update({ avatar_url }).eq('id', groupId);
     if (error) throw error;
     return avatar_url;
@@ -1513,7 +1691,7 @@ const StudeCoDB = (function () {
     submitReport, getFeatureFlags, isFeatureEnabled, assertUploadAllowed, deletePost, adminDeletePost, deleteComment, requestProfileChange, markNotificationRead,
     getPosts, getPostById, createPost, toggleLike, hasLiked, getMyReactionMap, addComment, getComments,
     toggleBookmark, getMyBookmarks, isBookmarked, getBookmarkMap, sharePost,
-    updatePost, softDeletePost, uploadPostImage,
+    updatePost, softDeletePost, uploadPostImage, uploadFileToCloud,
     searchStudents, searchPosts, getPublicProfile,
     getGroups, getGroup, getGroupMembers, createGroup, joinGroup, leaveGroup, myGroups,
     isGroupMember, approveJoinRequest, getJoinRequests, removeMember,

@@ -2,7 +2,12 @@
 
 Student social, academic and professional networking platform for Malawi and beyond.
 
-See `docs/FINAL_RELEASE.md` and `DEPLOY.md` for production setup.
+**Aligned with the native Android app** (shared Supabase project, `app_config` control plane, same table contracts).
+
+- Deploy: `DEPLOY.md`
+- Schema align (run once on Supabase): `sql/PHASE1_ALIGN_WITH_APP.sql`
+- Alignment notes: `docs/PHASE1_ALIGNMENT.md` … `docs/PHASE5_6_HARDENING.md`
+- Offline QA: `node scripts/qa-smoke.js`
 
 # Stude-Co 2.0 – Digital Campus
 
@@ -11,7 +16,7 @@ See `docs/FINAL_RELEASE.md` and `DEPLOY.md` for production setup.
 ## 1. Supabase setup (required)
 
 1. Create a project at https://supabase.com  
-2. SQL Editor – run **in order**:
+2. SQL Editor – prefer **`PRODUCTION_SCHEMA.sql`**, then **`sql/PHASE1_ALIGN_WITH_APP.sql`**. Legacy order (if still using versioned files):
    - `sql/schema-v2.sql`
    - `sql/fix-rls-v2.sql`
    - `sql/schema-v3-admin.sql`

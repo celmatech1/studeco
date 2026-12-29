@@ -62,16 +62,28 @@
         }
       }
 
-      // STRICT: must confirm email before any app page (unless admin flag is off)
-      if (StudeCoAuth.ensureEmailConfirmedOrRedirect) {
-        if (!(await StudeCoAuth.ensureEmailConfirmedOrRedirect())) return;
+      // Shared post links (/post/{id}) can be opened by guests (public/institution posts).
+      // All other app pages still require auth + email confirmation.
+      var isSharedPostPage = (window.STUDECO_PAGE === "post") || /\/post(\/|$)/.test(location.pathname || "") || /\/p(\/|$)/.test(location.pathname || "");
+      if (isSharedPostPage) window.STUDECO_PAGE = "post";
+      if (!isSharedPostPage) {
+        if (StudeCoAuth.ensureEmailConfirmedOrRedirect) {
+          if (!(await StudeCoAuth.ensureEmailConfirmedOrRedirect())) return;
+        }
+        if (!StudeCoAuth.requireAuth()) return;
+      } else {
+        // Best-effort session restore for logged-in viewers
+        try { await StudeCoAuth.restoreSession(); } catch (eR) {}
       }
-      if (!StudeCoAuth.requireAuth()) return;
 
       var user = StudeCoAuth.getCurrentUser();
-      if (!user) {
+      if (!user && !isSharedPostPage) {
         window.location.href = "login";
         return;
+      }
+      if (!user && isSharedPostPage) {
+        // Minimal guest user so shell can render post detail only
+        user = { id: null, fullName: "Guest", email: "", isGuest: true };
       }
       initApp(user);
     } catch (err) {
@@ -98,6 +110,52 @@
       console.error("Missing #contentArea – page shell incomplete");
       return;
     }
+
+    /**
+     * Platform banners from app_config (same source as Android + control plane).
+     * Shows maintenance block and optional global announcement.
+     */
+    function applyPlatformBanners() {
+      var flags = window.__STUDECO_FLAGS || {};
+      var existing = document.getElementById("studecoPlatformBanners");
+      if (existing) existing.remove();
+
+      if (flags.maintenance_mode) {
+        var block = document.createElement("div");
+        block.id = "studecoPlatformBanners";
+        block.setAttribute("role", "alert");
+        block.style.cssText = "position:sticky;top:0;z-index:9000;background:#7f1d1d;color:#fff;padding:0.85rem 1rem;text-align:center;font-size:0.95rem";
+        block.innerHTML =
+          "<strong>Maintenance</strong> — " +
+          escapeHtml(flags.maintenance_message || "Stude-Co is temporarily unavailable. Please try again later.");
+        document.body.insertBefore(block, document.body.firstChild);
+        return;
+      }
+
+      if (flags.global_announcement_enabled && (flags.global_announcement_title || flags.global_announcement_body)) {
+        var ann = document.createElement("div");
+        ann.id = "studecoPlatformBanners";
+        ann.setAttribute("role", "status");
+        ann.style.cssText = "position:sticky;top:0;z-index:8000;background:#0f766e;color:#fff;padding:0.75rem 1rem;text-align:center;font-size:0.9rem";
+        var cta = "";
+        if (flags.global_announcement_cta_url) {
+          cta =
+            ' <a href="' +
+            escapeHtml(flags.global_announcement_cta_url) +
+            '" style="color:#fff;text-decoration:underline;font-weight:600" target="_blank" rel="noopener">Learn more</a>';
+        }
+        ann.innerHTML =
+          "<strong>" +
+          escapeHtml(flags.global_announcement_title || "Announcement") +
+          "</strong>" +
+          (flags.global_announcement_body
+            ? " — " + escapeHtml(flags.global_announcement_body)
+            : "") +
+          cta;
+        document.body.insertBefore(ann, document.body.firstChild);
+      }
+    }
+    applyPlatformBanners();
 
     // Keep local user in sync with admin changes (verify, institution, plan, suspend)
     window.addEventListener("studeco:profile-updated", function (ev) {
@@ -502,6 +560,7 @@
         featureFlags = (cfg.FEATURES || {});
         window.__STUDECO_FLAGS = featureFlags;
       }
+      try { applyPlatformBanners(); } catch (e2) {}
       return featureFlags;
     }
     function isFeatureEnabled(key) {
@@ -587,23 +646,25 @@
 
     // Realtime notifications + desktop/phone system notifications
     try {
-      var nc = StudeCoAuth.getClient();
-      if (nc && user.id) {
-        nc.channel('notif:' + user.id)
-          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: 'user_id=eq.' + user.id }, function (payload) {
-            refreshNotifBadge();
-            try {
-              var row = payload && payload.new;
-              if (row && window.__studecoShowDesktopNotif) {
-                window.__studecoShowDesktopNotif(
-                  row.title || "Stude-Co",
-                  row.body || row.message || "",
-                  row.link || null
-                );
-              }
-            } catch (e2) {}
-          })
-          .subscribe();
+      if (user && user.id) {
+        var nc = StudeCoAuth.getClient();
+        if (nc) {
+          nc.channel("notif:" + user.id)
+            .on("postgres_changes", { event: "INSERT", schema: "public", table: "notifications", filter: "user_id=eq." + user.id }, function (payload) {
+              refreshNotifBadge();
+              try {
+                var row = payload && payload.new;
+                if (row && window.__studecoShowDesktopNotif) {
+                  window.__studecoShowDesktopNotif(
+                    row.title || "Stude-Co",
+                    row.body || row.message || "",
+                    row.link || null
+                  );
+                }
+              } catch (eN) {}
+            })
+            .subscribe();
+        }
       }
     } catch (e) {}
 
@@ -800,7 +861,7 @@
         '<button type="button" data-f="public" class="' + (feedFilter === "public" ? "active" : "") + '">Public</button>' +
         '<button type="button" data-f="institution" class="' + (feedFilter === "institution" ? "active" : "") + '">My institution</button>' +
         '<button type="button" data-f="programme" class="' + (feedFilter === "programme" ? "active" : "") + '">My programme</button>' +
-        '<button type="button" data-f="bookmarks" class="' + (feedFilter === "bookmarks" ? "active" : "") + '">Bookmarks</button></div>' +
+        '<button type="button" data-f="bookmarks" class="' + (feedFilter === "bookmarks" ? "active" : "") + '">Saved</button></div>' +
         '<div id="composer" style="display:none;padding:1rem 1.25rem;border-bottom:1px solid var(--border)">' +
         '<textarea id="postContent" rows="4" maxlength="5000" placeholder="Share a question, tip, resource or campus update…" style="width:100%;padding:0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;resize:vertical"></textarea>' +
         '<div class="composer-meta"><span id="postCharCount">0 / 5000</span><span class="composer-hint">Public posts may appear in discovery</span></div>' +
@@ -829,6 +890,10 @@
         };
       });
       document.getElementById("openComposer").onclick = function () {
+        if (isFeatureEnabled("allow_create_post") === false) {
+          toast("Posting is temporarily disabled by the platform admin", "error");
+          return;
+        }
         document.getElementById("composer").style.display = "block";
         try {
           var draft = localStorage.getItem("studeco_post_draft");
@@ -975,7 +1040,7 @@
         if (feedFilter === "bookmarks") {
           var marks = await StudeCoDB.getMyBookmarks();
           if (!marks.length) {
-            list.innerHTML = '<div class="empty-state"><p>No bookmarks yet. Save posts with the bookmark control.</p></div>';
+            list.innerHTML = '<div class="empty-state"><p>No saved posts yet. Tap Save on a post to keep it here.</p></div>';
             return;
           }
           var posts = marks.map(function (m) { return m.post; }).filter(Boolean);
@@ -1065,6 +1130,7 @@
           actionIcon("bookmark") + " <span>" + (bookmarked ? "Saved" : "Save") + "</span></button>" +
           '<button type="button" class="fa-btn share-btn" data-id="' + p.id + '" title="Share">' +
           actionIcon("share") + " <span>Share</span></button>" +
+          (!isAuthor ? '<button type="button" class="fa-btn report-post-btn" data-id="' + p.id + '" title="Report">Report</button>' : "") +
           (isAuthor ? '<button type="button" class="fa-btn edit-post-btn" data-id="' + p.id + '">Edit</button>' : "") +
           (isAuthor || canModerate ? '<button type="button" class="fa-btn del-post-btn" data-id="' + p.id + '">Remove</button>' : "") +
           "</div>" +
@@ -1126,6 +1192,22 @@
               prompt("Copy link", shareUrl);
             }
           } catch (e) { toast(e.message, "error"); }
+        };
+      });
+      list.querySelectorAll(".report-post-btn").forEach(function (btn) {
+        btn.onclick = async function () {
+          var reason = prompt("Why are you reporting this post? (spam, harassment, misinformation, other)");
+          if (!reason || !String(reason).trim()) return;
+          try {
+            await StudeCoDB.submitReport({
+              targetType: "post",
+              targetId: btn.dataset.id,
+              reason: String(reason).trim()
+            });
+            toast("Report submitted. Thank you.", "success");
+          } catch (e) {
+            toast(e.message || "Could not submit report", "error");
+          }
         };
       });
       list.querySelectorAll(".del-post-btn").forEach(function (btn) {
@@ -1281,6 +1363,10 @@
     }
 
     window.submitComment = async function (postId) {
+      if (isFeatureEnabled("allow_comments") === false) {
+        toast("Comments are temporarily disabled by the platform admin", "error");
+        return;
+      }
       var input = document.getElementById("cmt-" + postId);
       var parentEl = document.getElementById("cmt-parent-" + postId);
       var text = input && input.value ? input.value.trim() : "";
@@ -1379,18 +1465,18 @@
         '<div id="groupInviteInbox" class="card" style="margin-bottom:1rem;display:none"></div>' +
         '<div class="card" style="margin-bottom:1.25rem">' +
         '<div class="group-search-bar">' +
-        '<input id="groupSearch" type="search" placeholder="Search public groups by name…" autocomplete="off">' +
+        '<input id="groupSearch" type="search" placeholder="Search public communities by name…" autocomplete="off">' +
         '<button class="btn btn-outline btn-sm" type="button" id="btnSearchGroups">Search</button>' +
-        '<button class="btn btn-primary btn-sm" id="btnNewGroup">+ Create group</button></div>' +
+        '<button class="btn btn-primary btn-sm" id="btnNewGroup">+ Create community</button></div>' +
         '<div id="newGroupForm" class="friendly-form" style="display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)">' +
-        '<div class="form-group"><label>Group name</label><input id="gName" placeholder="e.g. Anatomy Year 2"></div>' +
-        '<div class="form-group"><label>Description</label><textarea id="gDesc" placeholder="What is this group about?"></textarea></div>' +
+        '<div class="form-group"><label>Community name</label><input id="gName" placeholder="e.g. Anatomy Year 2"></div>' +
+        '<div class="form-group"><label>Description</label><textarea id="gDesc" placeholder="What is this community about?"></textarea></div>' +
         '<div class="form-row"><div class="form-group"><label>Type</label><select id="gType"><option value="study">Study group</option><option value="subject">Subject</option><option value="programme">Programme</option><option value="project">Project</option><option value="social">Social / interest</option></select></div>' +
         '<div class="form-group"><label>Visibility</label><select id="gVis"><option value="public">Public (anyone can find)</option><option value="institution">My institution only</option></select></div></div>' +
         '<div class="form-row"><div class="form-group"><label>Join approval</label><select id="gApproval"><option value="false">Open join</option><option value="true">Require approval</option></select></div>' +
         '<div class="form-group"><label>Institution-level</label><select id="gInst"><option value="false">No</option><option value="true">Yes (extra moderation)</option></select></div></div>' +
         '<div class="form-group"><label>Community rules (optional)</label><textarea id="gRules" rows="2" placeholder="Be respectful. Stay on topic. No spam…"></textarea></div>' +
-        '<button class="btn btn-primary btn-sm" id="submitGroup">Create group</button> <button class="btn btn-outline btn-sm" id="cancelGroup">Cancel</button></div></div>' +
+        '<button class="btn btn-primary btn-sm" id="submitGroup">Create community</button> <button class="btn btn-outline btn-sm" id="cancelGroup">Cancel</button></div></div>' +
         '<div class="group-type-filters" id="groupTypeFilters">' +
         '<button type="button" class="chip active" data-type="all">All</button>' +
         '<button type="button" class="chip" data-type="study">Study</button>' +
@@ -1400,10 +1486,16 @@
         '<button type="button" class="chip" data-type="social">Social</button></div>' +
         '<h3 style="margin:0.5rem 0 0.75rem;font-size:1rem">Suggested for you</h3>' +
         '<div id="suggestedGroups" class="suggested-groups"><div class="empty-state" style="padding:0.5rem">Loading suggestions…</div></div>' +
-        '<h3 style="margin:1.25rem 0 0.75rem;font-size:1rem">All groups</h3>' +
+        '<h3 style="margin:1.25rem 0 0.75rem;font-size:1rem">All communities</h3>' +
         '<div id="groupsList" class="features-grid"><div class="empty-state">Loading…</div></div>';
 
-      document.getElementById("btnNewGroup").onclick = function () { document.getElementById("newGroupForm").style.display = "block"; };
+      document.getElementById("btnNewGroup").onclick = function () {
+        if (isFeatureEnabled("allow_create_community") === false || isFeatureEnabled("communities") === false) {
+          toast("Creating communities is temporarily disabled by the platform admin", "error");
+          return;
+        }
+        document.getElementById("newGroupForm").style.display = "block";
+      };
       document.getElementById("cancelGroup").onclick = function () { document.getElementById("newGroupForm").style.display = "none"; };
 
       // Pending group invitations inbox
@@ -2307,11 +2399,24 @@ if (blocked) {
       } catch (e) { toast(e.message, "error"); }
     };
 
+    function renderModuleDisabled(title, message) {
+      pageTitle.textContent = title;
+      contentArea.innerHTML =
+        '<div class="card"><div class="empty-state"><h3>' + escapeHtml(title) + ' unavailable</h3><p style="color:var(--text-muted)">' +
+        escapeHtml(message || "This module is temporarily disabled by the platform admin.") +
+        '</p><a class="btn btn-primary btn-sm" href="dashboard">Back to Home</a></div></div>';
+    }
+
     async function renderStudy() {
       await loadFeatureFlags();
       pageTitle.textContent = "Study Hub";
+      if (isFeatureEnabled("resources") === false) {
+        renderModuleDisabled("Study Hub", "Study Hub is temporarily disabled by the platform admin.");
+        return;
+      }
       contentArea.innerHTML =
-        '<div class="page-hero-card"><h2>Resource library</h2><p>Share and discover notes, past papers, slides and guides for your campus. Scroll freely — everything stays on this page.</p></div>' +
+        '<div class="page-hero-card"><h2>Study Hub</h2><p>Share and discover notes, past papers, slides and guides for your campus. Scroll freely — everything stays on this page.</p>' +
+        '<p style="font-size:0.85rem;color:var(--text-muted);margin:0.5rem 0 0">Flashcards, Focus Timer and Study Streaks are available in the Android app.</p></div>' +
         '<div class="card" style="margin-bottom:1.25rem"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">' +
         "<div><h2 style=\"font-size:1.1rem;margin:0\">Browse resources</h2></div>" +
         '<button class="btn btn-primary btn-sm" id="btnNewResource" type="button">+ Add resource</button></div>' +
@@ -2337,7 +2442,13 @@ if (blocked) {
         '<button type="button" class="chip" data-rtype="other">Other</button></div>' +
         '<div id="resourcesList" class="resource-grid"><div class="empty-state">Loading…</div></div>';
 
-      document.getElementById("btnNewResource").onclick = function () { document.getElementById("resourceForm").style.display = "block"; };
+      document.getElementById("btnNewResource").onclick = function () {
+        if (isFeatureEnabled("uploads_resources") === false) {
+          toast("Study Hub uploads are temporarily disabled by the platform admin", "error");
+          return;
+        }
+        document.getElementById("resourceForm").style.display = "block";
+      };
       document.getElementById("cancelResource").onclick = function () { document.getElementById("resourceForm").style.display = "none"; };
       document.getElementById("rSearchBtn").onclick = function () { loadResourcesList(); };
       var activeRType = "all";
@@ -2408,7 +2519,7 @@ if (blocked) {
               '<p style="font-size:0.9rem;color:var(--text-muted);margin:0.35rem 0">' + escapeHtml(r.description || "") + "</p>" +
               '<p style="font-size:0.8rem;color:var(--text-muted)">By ' + escapeHtml(r.uploader?.full_name || "Student") + " · " + timeAgo(r.created_at) + "</p>" +
               '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.5rem">' + link +
-              '<button type="button" class="btn btn-sm btn-outline res-bm" data-id="' + r.id + '">Bookmark</button>' +
+              '<button type="button" class="btn btn-sm btn-outline res-bm" data-id="' + r.id + '">Save</button>' +
               '<button type="button" class="btn btn-sm btn-outline res-report" data-id="' + r.id + '">Report</button>' +
               (isOwner ? '<button type="button" class="btn btn-sm btn-outline res-del" data-id="' + r.id + '">Delete</button>' : "") +
               "</div></div></div>";
@@ -2417,7 +2528,8 @@ if (blocked) {
             b.onclick = async function () {
               try {
                 var on = await StudeCoDB.toggleResourceBookmark(b.dataset.id);
-                toast(on ? "Bookmarked" : "Removed", "success");
+                toast(on ? "Saved" : "Removed from saved", "success");
+                b.textContent = on ? "Saved" : "Save";
               } catch (e) { toast(e.message || "Requires schema v7", "error"); }
             };
           });
@@ -2445,7 +2557,12 @@ if (blocked) {
     }
 
     async function renderMarketplace() {
+      await loadFeatureFlags();
       pageTitle.textContent = "Marketplace";
+      if (isFeatureEnabled("marketplace") === false) {
+        renderModuleDisabled("Marketplace", "Marketplace is temporarily disabled by the platform admin.");
+        return;
+      }
       contentArea.innerHTML =
         '<div class="page-hero-card"><h2>Campus marketplace</h2><p>Buy, sell, rent or share books and equipment with ' +
         (user.educationLevel === "secondary" ? "secondary" : "university") +
@@ -2470,7 +2587,13 @@ if (blocked) {
         '<button type="button" class="chip" data-ltype="free">Free</button></div>' +
         '<p class="tool-safety-note">Tip: Meet in public campus areas. Never share bank OTPs. Report suspicious listings.</p>' +
         '<div id="listingsGrid" class="features-grid"><div class="empty-state">Loading…</div></div>';
-      document.getElementById("btnNewListing").onclick = function () { document.getElementById("listingForm").style.display = "block"; };
+      document.getElementById("btnNewListing").onclick = function () {
+        if (isFeatureEnabled("allow_create_listing") === false) {
+          toast("Creating listings is temporarily disabled by the platform admin", "error");
+          return;
+        }
+        document.getElementById("listingForm").style.display = "block";
+      };
       document.getElementById("cancelListing").onclick = function () { document.getElementById("listingForm").style.display = "none"; };
       document.getElementById("submitListing").onclick = async function () {
         var title = document.getElementById("lTitle").value.trim();
@@ -2512,14 +2635,28 @@ if (blocked) {
             '<p style="font-size:0.8rem;color:var(--text-muted)">' + escapeHtml(item.condition || "") + " · " + escapeHtml(item.listing_type || "") + " · " + escapeHtml(item.visibility || "") + "</p>" +
             '<div style="display:flex;align-items:center;gap:0.5rem;margin-top:0.75rem">' + avatarHtml(item.seller && item.seller.avatar_url, item.seller && item.seller.full_name, "sm") +
             '<span style="font-size:0.85rem">' + escapeHtml((item.seller && item.seller.full_name) || "Seller") + "</span></div>" +
+            '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem">' +
             (sold ? "" : (item.seller_id === user.id
-              ? '<button class="btn btn-sm btn-outline" style="margin-top:0.75rem;width:100%" onclick="markSold(\'' + item.id + '\')">Mark sold</button>'
-              : '<button class="btn btn-sm btn-primary listing-contact" style="margin-top:0.75rem;width:100%" data-seller="' + escapeHtml(item.seller_id || "") + '" data-title="' + escapeHtml(item.title || "") + '">Contact seller</button>')) +
-            "</div></div>";
+              ? '<button class="btn btn-sm btn-outline" style="flex:1" onclick="markSold(\'' + item.id + '\')">Mark sold</button>'
+              : '<button class="btn btn-sm btn-primary listing-contact" style="flex:1" data-seller="' + escapeHtml(item.seller_id || "") + '" data-title="' + escapeHtml(item.title || "") + '">Contact seller</button>')) +
+            (item.seller_id !== user.id
+              ? '<button type="button" class="btn btn-sm btn-outline listing-report" data-id="' + item.id + '">Report</button>'
+              : "") +
+            "</div></div></div>";
         }).join("");
         grid.querySelectorAll(".listing-contact").forEach(function (btn) {
           btn.onclick = function () {
             contactSeller(btn.getAttribute("data-seller"), btn.getAttribute("data-title") || "your listing");
+          };
+        });
+        grid.querySelectorAll(".listing-report").forEach(function (btn) {
+          btn.onclick = async function () {
+            var reason = prompt("Why are you reporting this listing?");
+            if (!reason || !String(reason).trim()) return;
+            try {
+              await StudeCoDB.submitReport({ targetType: "listing", targetId: btn.dataset.id, reason: String(reason).trim() });
+              toast("Report submitted. Thank you.", "success");
+            } catch (e) { toast(e.message || "Could not submit report", "error"); }
           };
         });
       }
@@ -2564,10 +2701,14 @@ if (blocked) {
     // ========== OPPORTUNITIES ==========
     async function renderOpportunities() {
       await loadFeatureFlags();
+      if (isFeatureEnabled("opportunities") === false) {
+        renderModuleDisabled("Opportunities", "Opportunities is temporarily disabled by the platform admin.");
+        return;
+      }
       var canPostOpp = isFeatureEnabled("opportunity_user_posts") !== false && isFeatureEnabled("opportunities") !== false;
       pageTitle.textContent = "Opportunities";
       contentArea.innerHTML =
-        '<div class="page-hero-card"><h2>Opportunities hub</h2><p>Scholarships, internships, events and research — matched to your campus. Students can post when the admin flag allows it.</p></div>' +
+        '<div class="page-hero-card"><h2>Opportunities</h2><p>Scholarships, internships, events and research — matched to your campus. Students can post when the admin flag allows it.</p></div>' +
         '<div class="card" style="margin-bottom:1.25rem">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">' +
         '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center">' +
@@ -2647,11 +2788,16 @@ if (blocked) {
 
     // ========== PLANNER ==========
     async function renderPlanner() {
+      await loadFeatureFlags();
       pageTitle.textContent = "Planner";
+      if (isFeatureEnabled("planner") === false) {
+        renderModuleDisabled("Planner", "Planner is temporarily disabled by the platform admin.");
+        return;
+      }
       contentArea.innerHTML =
         '<div class="planner-shell">' +
         '<div class="planner-hero">' +
-        '<div><h2>Your planner</h2><p>Track deadlines, priorities and daily wins</p></div></div>' +
+        '<div><h2>Your planner</h2><p>Track deadlines, priorities and daily wins. Deadline reminders and exam countdowns sync best in the Android app.</p></div></div>' +
         '<div id="plannerStats" class="planner-stats"></div>' +
         '<div class="planner-compose card">' +
         '<input id="taskTitle" placeholder="What do you need to get done?" class="planner-title-input">' +
@@ -2758,13 +2904,102 @@ if (blocked) {
 
     // ========== AI ==========
 
+
+    /** Attractive gate when a shared post is opened while signed out */
+    function showGuestPostGate(opts) {
+      opts = opts || {};
+      var existing = document.getElementById("guestPostGate");
+      if (existing) existing.remove();
+      var ret = encodeURIComponent(location.pathname + location.search + location.hash);
+      var overlay = document.createElement("div");
+      overlay.id = "guestPostGate";
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.setAttribute("aria-label", "Sign in to continue");
+      overlay.innerHTML =
+        '<div class="gpg-backdrop"></div>' +
+        '<div class="gpg-card">' +
+          '<div class="gpg-badge">Shared on Stude-Co</div>' +
+          '<h2>Join to open this post</h2>' +
+          '<p class="gpg-lead">This campus post is part of the Stude-Co student network. Create a free account, open the app, or go back.</p>' +
+          '<ul class="gpg-perks">' +
+            '<li>Study notes, past papers &amp; AI Tutor</li>' +
+            '<li>Campus communities &amp; messaging</li>' +
+            '<li>Same account on web and Android</li>' +
+          '</ul>' +
+          '<div class="gpg-actions">' +
+            '<a class="btn btn-primary gpg-btn" href="signup?next=' + ret + '">Create free account</a>' +
+            '<a class="btn btn-outline gpg-btn" href="login?next=' + ret + '">Log in</a>' +
+            '<a class="btn btn-outline gpg-btn" href="download">Download the app</a>' +
+            '<button type="button" class="btn btn-outline gpg-btn gpg-back" id="gpgBack">Go back</button>' +
+          '</div>' +
+          '<p class="gpg-foot">Built by Celma Tech · Malawi</p>' +
+        '</div>';
+      // styles once
+      if (!document.getElementById("guestPostGateStyles")) {
+        var st = document.createElement("style");
+        st.id = "guestPostGateStyles";
+        st.textContent =
+          "#guestPostGate{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;padding:1.25rem;}" +
+          "#guestPostGate .gpg-backdrop{position:absolute;inset:0;background:rgba(15,23,42,.55);backdrop-filter:blur(6px);}" +
+          "#guestPostGate .gpg-card{position:relative;z-index:1;width:100%;max-width:420px;background:var(--card,#fff);border:1px solid var(--border,#e5e7eb);border-radius:20px;padding:1.75rem 1.5rem 1.35rem;box-shadow:0 24px 60px rgba(15,23,42,.28);text-align:center;}" +
+          "#guestPostGate .gpg-badge{display:inline-block;font-size:.72rem;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:#1a56db;background:#e1effe;padding:.3rem .7rem;border-radius:999px;margin-bottom:.85rem;}" +
+          "#guestPostGate h2{margin:0 0 .5rem;font-size:1.35rem;letter-spacing:-.03em;}" +
+          "#guestPostGate .gpg-lead{margin:0 0 1rem;color:var(--text-muted,#6b7280);font-size:.95rem;line-height:1.5;}" +
+          "#guestPostGate .gpg-perks{list-style:none;padding:0;margin:0 0 1.25rem;text-align:left;}" +
+          "#guestPostGate .gpg-perks li{position:relative;padding:.35rem 0 .35rem 1.35rem;font-size:.9rem;color:var(--text,#1f2a37);}" +
+          "#guestPostGate .gpg-perks li:before{content:'✓';position:absolute;left:0;color:#0e9f6e;font-weight:800;}" +
+          "#guestPostGate .gpg-actions{display:flex;flex-direction:column;gap:.55rem;}" +
+          "#guestPostGate .gpg-btn{width:100%;justify-content:center;}" +
+          "#guestPostGate .gpg-foot{margin:.9rem 0 0;font-size:.78rem;color:var(--text-muted,#6b7280);}";
+        document.head.appendChild(st);
+      }
+      document.body.appendChild(overlay);
+      var back = document.getElementById("gpgBack");
+      if (back) {
+        back.onclick = function () {
+          if (window.history.length > 1) history.back();
+          else location.href = "/";
+        };
+      }
+      return overlay;
+    }
+
+    /** Resolve shared post id from app/web deep links.
+     * Supports:
+     *   /post/{uuid}          (Android share format)
+     *   /p/{uuid}
+     *   post.html?id={uuid}
+     *   post.html?post={uuid}
+     *   #post:{uuid}
+     */
+    function resolvePostIdFromLocation() {
+      try {
+        var path = (location.pathname || "").replace(/\/+$/, "");
+        var m = path.match(/\/(?:post|p)\/([0-9a-fA-F-]{8,})(?:\/|$)/);
+        if (m && m[1]) return m[1];
+        // Some hosts keep post.html in the path: /post.html/... no; cleanUrls strips it
+        var parts = path.split("/").filter(Boolean);
+        if (parts.length >= 2 && (parts[0] === "post" || parts[0] === "p")) {
+          return parts[1].split("?")[0].split("#")[0];
+        }
+      } catch (e) {}
+      try {
+        var q = new URLSearchParams(location.search);
+        if (q.get("id")) return q.get("id");
+        if (q.get("post")) return q.get("post");
+      } catch (e2) {}
+      try {
+        if (location.hash && location.hash.indexOf("post:") >= 0) {
+          return location.hash.replace(/^#/, "").split("post:")[1].split("&")[0].split("?")[0];
+        }
+      } catch (e3) {}
+      return null;
+    }
+
     async function renderPostDetail() {
       pageTitle.textContent = "Post";
-      var postId = null;
-      try { postId = new URLSearchParams(location.search).get("id") || new URLSearchParams(location.search).get("post"); } catch (e) {}
-      if (!postId && location.hash.indexOf("post:") >= 0) {
-        postId = location.hash.replace(/^#/, "").split("post:")[1].split("&")[0];
-      }
+      var postId = resolvePostIdFromLocation();
       contentArea.innerHTML =
         '<div class="post-detail-wrap">' +
         '<div style="margin-bottom:0.75rem"><a href="dashboard" class="btn btn-sm btn-outline">← Back to feed</a></div>' +
@@ -2773,18 +3008,30 @@ if (blocked) {
 
       if (!postId) {
         document.getElementById("postDetailCard").innerHTML =
-          '<div class="empty-state"><h3>Post not found</h3><p>This link is missing a post id.</p><a class="btn btn-primary btn-sm" href="dashboard">Go to Home</a></div>';
+          '<div class="empty-state"><h3>Post not found</h3><p>This link is missing a post id. Shared links look like <code>/post/&lt;id&gt;</code>.</p><a class="btn btn-primary btn-sm" href="dashboard">Go to Home</a></div>';
         return;
       }
 
       try {
         var p = await StudeCoDB.getPostById(postId);
         if (!p) {
+          if (!user || user.isGuest || !user.id) {
+            try { showGuestPostGate({ postId: postId }); } catch (eG2) {}
+          }
+          var ret = encodeURIComponent(location.pathname + location.search + location.hash);
           document.getElementById("postDetailCard").innerHTML =
-            '<div class="empty-state"><h3>Post unavailable</h3><p>This post is private, deleted, or you do not have access.</p><a class="btn btn-primary btn-sm" href="dashboard">Go to Home</a></div>';
+            '<div class="empty-state"><h3>Post unavailable</h3><p>This post may be private, deleted, or restricted. Sign in with the same Stude-Co account used in the app.</p>' +
+            '<p style="margin-top:1rem"><a class="btn btn-primary btn-sm" href="login?next=' + ret + '">Log in to view</a> ' +
+            '<a class="btn btn-outline btn-sm" href="signup?next=' + ret + '">Sign up free</a> ' +
+            '<a class="btn btn-outline btn-sm" href="download">Get the app</a></p></div>';
           return;
         }
         document.title = ((p.author && p.author.full_name) ? (p.author.full_name + " · ") : "") + "Post – Stude-Co";
+        // Guests must sign up / log in / download — show advanced gate
+        if (!user || user.isGuest || !user.id) {
+          try { showGuestPostGate({ postId: postId }); } catch (eG) {}
+        }
+
         var reactions = {};
         var bookmarks = {};
         try {
@@ -2807,8 +3054,13 @@ if (blocked) {
       }
     }
 
-    function renderAI() {
+    async function renderAI() {
+      await loadFeatureFlags();
       pageTitle.textContent = "AI Tutor";
+      if (isFeatureEnabled("aiTutor") === false) {
+        renderModuleDisabled("AI Tutor", "AI Tutor is temporarily disabled by the platform admin.");
+        return;
+      }
       var historyKey = "studeco_ai_history_" + (user && user.id ? user.id : "anon");
       var messages = [];
       try { messages = JSON.parse(localStorage.getItem(historyKey) || "[]"); } catch (e) { messages = []; }
@@ -3013,7 +3265,7 @@ if (blocked) {
         '<div class="form-group"><label>Country</label><select id="pCountry"><option value="MW">Malawi</option><option value="ZM">Zambia</option><option value="TZ">Tanzania</option><option value="KE">Kenya</option><option value="OTHER">Other</option></select></div>' +
         '<div class="form-group"><label>Institution</label><input value="' + escapeHtml(instLabel(u.institution)) + '" readonly></div>' +
         '<div class="form-group"><label>Education level</label><input value="' + (u.educationLevel === "secondary" ? "Secondary school" : "University") + '" readonly></div>' +
-        '<div class="form-group"><label style="display:flex;align-items:center;gap:0.5rem"><input type="checkbox" id="pPublic" ' + (u.is_public !== false ? "checked" : "") + '> Public profile (others can view and search you)</label></div>' +
+        '<div class="form-group"><label style="display:flex;align-items:center;gap:0.5rem"><input type="checkbox" id="pPublic" ' + (u.is_public !== false && !u.is_profile_private ? "checked" : "") + '> Public profile (others can view and search you). Uncheck to make your profile private — same setting as on the Android app.</label></div>' +
         '<button class="btn btn-primary" id="saveProfile">Save changes</button></div>' +
         '<div class="card" style="max-width:560px"><h3 style="margin-bottom:0.75rem">Account settings</h3>' +
         '<p style="font-size:0.9rem;color:var(--text-muted);margin-bottom:1rem">Your feed and communities are filtered by your education level (' + (u.educationLevel === "secondary" ? "secondary school" : "university") + "). Content from the other level is hidden.</p>" +
@@ -3239,6 +3491,36 @@ if (blocked) {
       if (contentArea) contentArea.focus({ preventScroll: true });
     };
 
+    // Hide nav items when modules are disabled via app_config
+    function applyNavFeatureVisibility() {
+      var map = {
+        marketplace: "marketplace",
+        study: "resources",
+        opportunities: "opportunities",
+        planner: "planner",
+        ai: "aiTutor",
+        communities: "communities",
+        messages: "messaging"
+      };
+      document.querySelectorAll(".nav-item, .bottom-nav a").forEach(function (el) {
+        var sec = el.dataset.section;
+        var flag = map[sec];
+        if (!flag) return;
+        var on = isFeatureEnabled(flag) !== false;
+        el.style.display = on ? "" : "none";
+        if (!on) el.setAttribute("aria-hidden", "true");
+        else el.removeAttribute("aria-hidden");
+      });
+    }
+    applyNavFeatureVisibility();
+    // Refresh nav when flags reload
+    var _origLoadFlags = loadFeatureFlags;
+    loadFeatureFlags = async function () {
+      var f = await _origLoadFlags();
+      try { applyNavFeatureVisibility(); } catch (e) {}
+      return f;
+    };
+
     // Nav links are real hrefs — only intercept same-page
     document.querySelectorAll(".nav-item, .bottom-nav a").forEach(function (el) {
       el.addEventListener("click", function (e) {
@@ -3268,10 +3550,15 @@ if (blocked) {
       var cid = location.hash.replace("#conv:", "").split("&")[0].split("?")[0];
       setTimeout(function () { if (window.openConversation) openConversation(cid); }, 350);
     }
-    // Shared post deep link: post.html?id= / ?post=ID / #post:ID
-    if (page === "home") {
+    // Shared post deep link: /post/ID, ?post=, #post:
+    if (page === "home" || page === "post") {
       var postParam = null;
-      try { postParam = new URLSearchParams(location.search).get("post"); } catch (e) {}
+      try {
+        if (typeof resolvePostIdFromLocation === "function") postParam = resolvePostIdFromLocation();
+      } catch (e0) {}
+      if (!postParam) {
+        try { postParam = new URLSearchParams(location.search).get("post"); } catch (e) {}
+      }
       if (!postParam && location.hash.indexOf("post:") >= 0) {
         postParam = location.hash.replace(/^#/, "").split("post:")[1].split("&")[0];
       }

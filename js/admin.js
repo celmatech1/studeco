@@ -336,93 +336,187 @@
     });
   }
 
+  /**
+   * Platform & Feature Controls — writes app_config (same row Android + control plane use)
+   * and mirrors into feature_flags so all clients stay in sync.
+   */
+  const APP_CONFIG_CONTROLS = [
+    { field: 'feature_marketplace', flagKey: 'marketplace', label: 'Marketplace module', group: 'modules' },
+    { field: 'feature_messaging', flagKey: 'messaging', label: 'Messaging module', group: 'modules' },
+    { field: 'feature_planner', flagKey: 'planner', label: 'Planner module', group: 'modules' },
+    { field: 'feature_ai_tutor', flagKey: 'aiTutor', label: 'AI Tutor module', group: 'modules' },
+    { field: 'feature_opportunities', flagKey: 'opportunities', label: 'Opportunities module', group: 'modules' },
+    { field: 'feature_study_hub', flagKey: 'resources', label: 'Study Hub module', group: 'modules' },
+    { field: 'feature_communities', flagKey: 'communities', label: 'Communities module', group: 'modules' },
+    { field: 'allow_uploads', flagKey: 'uploads_avatar', label: 'Allow all uploads (master)', group: 'uploads' },
+    { field: 'allow_post_image_uploads', flagKey: 'uploads_posts', label: 'Post image uploads', group: 'uploads' },
+    { field: 'allow_chat_attachments', flagKey: 'uploads_chat', label: 'Chat attachments', group: 'uploads' },
+    { field: 'allow_study_hub_uploads', flagKey: 'uploads_resources', label: 'Study Hub file uploads', group: 'uploads' },
+    { field: 'allow_create_post', flagKey: 'allow_create_post', label: 'Students can create posts', group: 'actions' },
+    { field: 'allow_comments', flagKey: 'allow_comments', label: 'Students can comment', group: 'actions' },
+    { field: 'allow_create_listing', flagKey: 'allow_create_listing', label: 'Students can create marketplace listings', group: 'actions' },
+    { field: 'allow_create_community', flagKey: 'allow_create_community', label: 'Students can create communities', group: 'actions' },
+    { field: 'allow_post_opportunity', flagKey: 'opportunity_user_posts', label: 'Students can post opportunities', group: 'actions' },
+    { field: 'allow_registration', flagKey: 'allow_registration', label: 'New registrations open', group: 'actions' },
+    { field: 'show_notifications_tab', flagKey: 'notifications', label: 'Notifications tab', group: 'notify' },
+    { field: 'allow_in_app_notifications', flagKey: 'notif_social', label: 'In-app notifications', group: 'notify' },
+    { field: 'allow_push_notifications', flagKey: 'notif_messages', label: 'Push notifications', group: 'notify' },
+    { field: 'maintenance_mode', flagKey: 'maintenance_mode', label: 'Maintenance mode (blocks app use)', group: 'platform' },
+    { field: 'global_announcement_enabled', flagKey: 'global_announcement_enabled', label: 'Show global announcement banner', group: 'platform' }
+  ];
+
+  async function mirrorFlag(c, key, enabled) {
+    try {
+      await c.from('feature_flags').upsert({
+        key,
+        enabled: !!enabled,
+        label: key,
+        description: 'Mirrored from app_config (web admin)',
+        updated_at: new Date().toISOString(),
+        updated_by: user.id
+      }, { onConflict: 'key' });
+    } catch (e) { /* best-effort */ }
+  }
+
+  async function loadAppConfigRow(c) {
+    const { data, error } = await c.from('app_config').select('*').eq('id', 'global').maybeSingle();
+    if (error) throw error;
+    if (data) return data;
+    const seed = { id: 'global' };
+    await c.from('app_config').upsert(seed, { onConflict: 'id' });
+    const again = await c.from('app_config').select('*').eq('id', 'global').maybeSingle();
+    return again.data || seed;
+  }
+
   async function renderFlags() {
-    title.textContent = 'Feature flags';
+    title.textContent = 'Feature & Upload Flags';
     const c = client();
-    let { data: flags } = await c.from('feature_flags').select('*').order('key');
-    const defaults = [
-      ['email_verification', 'Require email verification before dashboard'],
-      ['uploads_posts', 'Allow image upload on posts'],
-      ['uploads_chat', 'Allow attachments in messaging'],
-      ['uploads_resources', 'Allow file upload in Study Hub'],
-      ['uploads_avatar', 'Allow profile photo upload'],
-      ['marketplace', 'Marketplace section'],
-      ['messaging', 'Messaging section'],
-      ['opportunities', 'Opportunities section'],
-      ['opportunity_user_posts', 'Allow students to post opportunities'],
-      ['planner', 'Planner section'],
-      ['resources', 'Study / resource library'],
-      ['friends', 'Friends & requests'],
-      ['notifications', 'In-app notification box'],
-      ['notif_messages', 'Notify on new messages (desktop/phone)'],
-      ['notif_groups', 'Notify on group activity'],
-      ['notif_social', 'Notify on likes/comments/friends'],
-      ['notif_admin', 'Notify on admin account changes'],
-      ['group_avatars', 'Allow group profile pictures'],
-      ['group_polls', 'Allow polls inside groups'],
-      ['aiTutor', 'AI Tutor (keep disabled until ready)']
-    ];
-    if (!flags || !flags.length) {
-      for (const [key, description] of defaults) {
-        await c.from('feature_flags').upsert({ key, enabled: true, description, label: description });
-      }
-      ({ data: flags } = await c.from('feature_flags').select('*').order('key'));
-    } else {
-      // Ensure upload/verify keys exist
-      for (const [key, description] of defaults) {
-        if (!(flags || []).some(f => f.key === key)) {
-          await c.from('feature_flags').upsert({ key, enabled: true, description, label: description });
-        }
-      }
-      ({ data: flags } = await c.from('feature_flags').select('*').order('key'));
+    body.innerHTML = '<p>Loading platform controls…</p>';
+
+    let cfgRow;
+    try {
+      cfgRow = await loadAppConfigRow(c);
+    } catch (e) {
+      body.innerHTML = '<div class="card"><p style="color:var(--danger)">Could not load <code>app_config</code>. Run Phase 1 SQL first.</p><p style="color:var(--text-muted)">' + esc(e.message || '') + '</p></div>';
+      return;
     }
+
+    const controlPlaneUrl = (cfg.CONTROL_PLANE_URL || (cfg.API_BASE_URL || '').replace(/\/api\/?$/, '') || 'https://studeco-app.vercel.app');
+
+    function rowHtml(item) {
+      const on = cfgRow[item.field] !== false && cfgRow[item.field] !== null && cfgRow[item.field] !== undefined
+        ? !!cfgRow[item.field]
+        : true;
+      // maintenance / announcement default false
+      const enabled = (item.field === 'maintenance_mode' || item.field === 'global_announcement_enabled')
+        ? !!cfgRow[item.field]
+        : (cfgRow[item.field] !== false);
+      return `<tr>
+        <td>${esc(item.label)}</td>
+        <td><code>${esc(item.field)}</code></td>
+        <td>${enabled ? '<span style="color:green">On</span>' : '<span style="color:var(--danger)">Off</span>'}</td>
+        <td><button type="button" class="btn btn-sm btn-outline" data-cfg-field="${esc(item.field)}" data-flag-key="${esc(item.flagKey)}" data-on="${enabled}">${enabled ? 'Turn off' : 'Turn on'}</button></td>
+      </tr>`;
+    }
+
+    const modules = APP_CONFIG_CONTROLS.filter(x => x.group === 'modules').map(rowHtml).join('');
+    const uploads = APP_CONFIG_CONTROLS.filter(x => x.group === 'uploads').map(rowHtml).join('');
+    const actions = APP_CONFIG_CONTROLS.filter(x => x.group === 'actions').map(rowHtml).join('');
+    const notify = APP_CONFIG_CONTROLS.filter(x => x.group === 'notify').map(rowHtml).join('');
+    const platform = APP_CONFIG_CONTROLS.filter(x => x.group === 'platform').map(rowHtml).join('');
+
     body.innerHTML = `
-      <p style="margin-bottom:1rem;color:var(--text-muted)">Disable features platform-wide without deploying code.</p>
-      <table class="data-table">
-        <thead><tr><th>Feature</th><th>Key</th><th>Status</th><th>Action</th></tr></thead>
-        <tbody>${(flags || []).map(f => `<tr>
-          <td>${esc(f.label || f.key)}</td><td><code>${esc(f.key)}</code></td>
-          <td>${f.enabled ? '<span style="color:green">Enabled</span>' : '<span style="color:var(--danger)">Disabled</span>'}</td>
-          <td><button class="btn btn-sm btn-outline" data-flag="${f.key}" data-on="${f.enabled}">${f.enabled ? 'Disable' : 'Enable'}</button></td>
-        </tr>`).join('')}</tbody>
-      </table>`;
-    body.querySelectorAll('[data-flag]').forEach(btn => {
+      <div class="card" style="margin-bottom:1rem;border-left:4px solid #0f766e">
+        <p style="margin:0 0 0.5rem"><strong>Shared with Android</strong></p>
+        <p style="margin:0;color:var(--text-muted);font-size:0.9rem">
+          These controls write <code>app_config</code> (id=<code>global</code>) — the same row the
+          <a href="${esc(controlPlaneUrl)}" target="_blank" rel="noopener">Admin Control Plane</a>
+          and the Android app use. Changes appear on web and app without a new deploy.
+        </p>
+      </div>
+
+      <div class="card" style="margin-bottom:1rem">
+        <h3 style="margin-bottom:0.75rem">Platform banner</h3>
+        <label style="display:block;margin-bottom:0.5rem;font-size:0.85rem;color:var(--text-muted)">Maintenance message</label>
+        <textarea id="cfgMaintMsg" rows="2" style="width:100%;margin-bottom:0.75rem;padding:0.5rem;border-radius:8px;border:1px solid var(--border)">${esc(cfgRow.maintenance_message || '')}</textarea>
+        <label style="display:block;margin-bottom:0.5rem;font-size:0.85rem;color:var(--text-muted)">Announcement title</label>
+        <input id="cfgAnnTitle" type="text" style="width:100%;margin-bottom:0.75rem;padding:0.5rem;border-radius:8px;border:1px solid var(--border)" value="${esc(cfgRow.global_announcement_title || '')}" />
+        <label style="display:block;margin-bottom:0.5rem;font-size:0.85rem;color:var(--text-muted)">Announcement body</label>
+        <textarea id="cfgAnnBody" rows="2" style="width:100%;margin-bottom:0.75rem;padding:0.5rem;border-radius:8px;border:1px solid var(--border)">${esc(cfgRow.global_announcement_body || '')}</textarea>
+        <label style="display:block;margin-bottom:0.5rem;font-size:0.85rem;color:var(--text-muted)">Announcement CTA URL</label>
+        <input id="cfgAnnCta" type="url" style="width:100%;margin-bottom:0.75rem;padding:0.5rem;border-radius:8px;border:1px solid var(--border)" value="${esc(cfgRow.global_announcement_cta_url || '')}" />
+        <button type="button" class="btn btn-primary btn-sm" id="cfgSaveBanner">Save banner text</button>
+      </div>
+
+      <h3 style="margin:1rem 0 0.5rem">Campus modules</h3>
+      <table class="data-table"><thead><tr><th>Control</th><th>app_config field</th><th>Status</th><th></th></tr></thead><tbody>${modules}</tbody></table>
+      <h3 style="margin:1.25rem 0 0.5rem">Uploads</h3>
+      <table class="data-table"><thead><tr><th>Control</th><th>app_config field</th><th>Status</th><th></th></tr></thead><tbody>${uploads}</tbody></table>
+      <h3 style="margin:1.25rem 0 0.5rem">Student actions</h3>
+      <table class="data-table"><thead><tr><th>Control</th><th>app_config field</th><th>Status</th><th></th></tr></thead><tbody>${actions}</tbody></table>
+      <h3 style="margin:1.25rem 0 0.5rem">Notifications</h3>
+      <table class="data-table"><thead><tr><th>Control</th><th>app_config field</th><th>Status</th><th></th></tr></thead><tbody>${notify}</tbody></table>
+      <h3 style="margin:1.25rem 0 0.5rem">Platform</h3>
+      <table class="data-table"><thead><tr><th>Control</th><th>app_config field</th><th>Status</th><th></th></tr></thead><tbody>${platform}</tbody></table>
+
+      <p style="margin-top:1rem;font-size:0.85rem;color:var(--text-muted)">
+        Full marketing, email studio, AI budget, and banners: use the
+        <a href="${esc(controlPlaneUrl)}" target="_blank" rel="noopener">Control Plane</a>.
+      </p>`;
+
+    body.querySelectorAll('[data-cfg-field]').forEach(btn => {
       btn.onclick = async () => {
-        const key = btn.dataset.flag;
+        const field = btn.dataset.cfgField;
+        const flagKey = btn.dataset.flagKey;
         const next = btn.dataset.on !== 'true';
         btn.disabled = true;
         try {
-          // Prefer update; if no row affected, upsert
-          const { data: updated, error } = await c.from('feature_flags')
-            .update({
-              enabled: next,
-              updated_at: new Date().toISOString(),
-              updated_by: user.id
-            })
-            .eq('key', key)
-            .select('key, enabled');
+          const patch = { [field]: next, updated_at: new Date().toISOString() };
+          const { error } = await c.from('app_config').update(patch).eq('id', 'global');
           if (error) throw error;
-          if (!updated || !updated.length) {
-            const { error: upErr } = await c.from('feature_flags').upsert({
-              key,
-              enabled: next,
-              label: key,
-              description: key,
-              updated_at: new Date().toISOString(),
-              updated_by: user.id
-            }, { onConflict: 'key' });
-            if (upErr) throw upErr;
+          if (flagKey) await mirrorFlag(c, flagKey, next);
+          // Extra mirrors for upload master switch
+          if (field === 'allow_uploads') {
+            await mirrorFlag(c, 'uploads_posts', next);
+            await mirrorFlag(c, 'uploads_chat', next);
+            await mirrorFlag(c, 'uploads_resources', next);
+            await mirrorFlag(c, 'uploads_avatar', next);
+            await mirrorFlag(c, 'group_avatars', next);
           }
-          await audit('toggle_flag', 'feature_flag', key, { enabled: next });
-          toast(next ? (key + ' enabled') : (key + ' disabled'), 'success');
+          await audit('update_app_config', 'app_config', field, { enabled: next });
+          toast((next ? 'Enabled: ' : 'Disabled: ') + field, 'success');
           renderFlags();
         } catch (e) {
-          toast(e.message || 'Could not update flag. Apply schema-v15 and ensure your role is platform_admin.', 'error');
+          toast(e.message || 'Could not update app_config', 'error');
         } finally {
           btn.disabled = false;
         }
       };
     });
+
+    const saveBanner = document.getElementById('cfgSaveBanner');
+    if (saveBanner) {
+      saveBanner.onclick = async () => {
+        saveBanner.disabled = true;
+        try {
+          const patch = {
+            maintenance_message: (document.getElementById('cfgMaintMsg') || {}).value || '',
+            global_announcement_title: (document.getElementById('cfgAnnTitle') || {}).value || '',
+            global_announcement_body: (document.getElementById('cfgAnnBody') || {}).value || '',
+            global_announcement_cta_url: (document.getElementById('cfgAnnCta') || {}).value || '',
+            updated_at: new Date().toISOString()
+          };
+          const { error } = await c.from('app_config').update(patch).eq('id', 'global');
+          if (error) throw error;
+          await audit('update_app_config', 'app_config', 'banner_text', patch);
+          toast('Banner text saved', 'success');
+        } catch (e) {
+          toast(e.message || 'Save failed', 'error');
+        } finally {
+          saveBanner.disabled = false;
+        }
+      };
+    }
   }
 
   async function renderSubscriptions() {

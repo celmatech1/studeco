@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    { "source": "/post", "destination": "/post.html" },
+    { "source": "/post/:path*", "destination": "/post.html" },
+    { "source": "/p", "destination": "/post.html" },
+    { "source": "/p/:path*", "destination": "/post.html" }
+  ]
+}

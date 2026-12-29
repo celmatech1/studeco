@@ -6,7 +6,22 @@
     "ignore": [
       "firebase.json",
       "**/.*",
-      "**/node_modules/**"
+      "**/node_modules/**",
+      "backend/**",
+      "docs/**",
+      "sql/**"
+    ],
+    "rewrites": [
+      { "source": "/post", "destination": "/post.html" },
+      { "source": "/post/**", "destination": "/post.html" },
+      { "source": "/p", "destination": "/post.html" },
+      { "source": "/p/**", "destination": "/post.html" }
+    ],
+    "headers": [
+      {
+        "source": "**/*.@(js|css)",
+        "headers": [{ "key": "Cache-Control", "value": "public,max-age=300" }]
+      }
     ]
   }
 }

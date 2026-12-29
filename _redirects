@@ -1,0 +1,4 @@
+/post          /post.html   200
+/post/*        /post.html   200
+/p             /post.html   200
+/p/*           /post.html   200
