@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.celmatech.studeco",
+      "sha256_cert_fingerprints": [
+        "67:20:2A:F8:2B:A1:94:4B:D9:65:6A:7F:E6:DA:F0:5B:2A:24:8F:D4:58:CF:41:BA:55:D7:56:E5:5C:61:3E:7D"
+      ]
+    }
+  }
+]
