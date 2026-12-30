@@ -86,7 +86,7 @@ const StudeCoConfig = {
   DOWNLOAD: {
     ENABLED: true,
     VERSION: '1.0.5',
-    APK_URL: 'https://github.com/celmatech1/studeco-application-/releases/download/v1.0.5/App-release.Apk',
+    APK_URL: 'https://github.com/celmatech1/studeco-application-/releases/download/v1.0.5/stude-co.apk',
     RELEASES_PAGE: 'https://github.com/celmatech1/studeco-application-/releases/latest',
     LABEL: 'Download for Android',
     SUBTITLE: 'Official APK · Free · Malawi',
