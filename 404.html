@@ -39,44 +39,44 @@
 
       if ((head === "post" || head === "p") && id && id.length >= 4) {
         try { sessionStorage.setItem("studeco_pending_post_id", id); } catch (e) {}
-        go("/post.html?id=" + encodeURIComponent(id) + (q ? "&" + q.replace(/^\?/, "") : "") + h);
+        go("/post?id=" + encodeURIComponent(id) + (q ? "&" + q.replace(/^\?/, "") : "") + h);
         return;
       }
       if (head === "group" && id) {
-        go("/communities.html#group:" + encodeURIComponent(id) + q);
+        go("/communities#group:" + encodeURIComponent(id) + q);
         return;
       }
       if (head === "chat" && id) {
-        go("/messages.html#conv:" + encodeURIComponent(id));
+        go("/messages#conv:" + encodeURIComponent(id));
         return;
       }
       if ((head === "user" || head === "profile") && id && id.length >= 4 && id.indexOf(".") < 0) {
-        go("/profile.html?user=" + encodeURIComponent(id));
+        go("/profile?user=" + encodeURIComponent(id));
         return;
       }
       var map = {
-        communities: "/communities.html",
-        messages: "/messages.html",
-        chat: "/messages.html",
-        study: "/study.html",
-        ai: "/ai.html",
-        planner: "/planner.html",
-        marketplace: "/marketplace.html",
-        opportunities: "/opportunities.html",
-        profile: "/profile.html",
-        saved: "/profile.html#saved",
-        settings: "/profile.html#settings",
-        notifications: "/dashboard.html",
-        dashboard: "/dashboard.html",
-        home: "/dashboard.html",
-        download: "/download.html",
-        login: "/login.html",
-        signup: "/signup.html",
-        about: "/about.html",
-        terms: "/terms.html",
-        privacy: "/privacy.html",
-        guidelines: "/guidelines.html",
-        admin: "/admin.html"
+        communities: "/communities",
+        messages: "/messages",
+        chat: "/messages",
+        study: "/study",
+        ai: "/ai",
+        planner: "/planner",
+        marketplace: "/marketplace",
+        opportunities: "/opportunities",
+        profile: "/profile",
+        saved: "/profile#saved",
+        settings: "/profile#settings",
+        notifications: "/dashboard",
+        dashboard: "/dashboard",
+        home: "/dashboard",
+        download: "/download",
+        login: "/login",
+        signup: "/signup",
+        about: "/about",
+        terms: "/terms",
+        privacy: "/privacy",
+        guidelines: "/guidelines",
+        admin: "/admin"
       };
       if (map[head]) {
         go(map[head] + q + (map[head].indexOf("#") >= 0 ? "" : h));

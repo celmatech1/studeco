@@ -1208,7 +1208,7 @@ const StudeCoDB = (function () {
           userId,
           title: title || 'Stude-Co',
           body: body || '',
-          url: link || 'dashboard.html',
+          url: link || 'dashboard',
           tag: type || 'studeco'
         });
       }
@@ -1241,7 +1241,7 @@ const StudeCoDB = (function () {
             type: tag || 'general',
             title: title || 'Stude-Co',
             body: body || '',
-            link: url || 'dashboard.html'
+            link: url || 'dashboard'
           })
         }).catch(function () {});
         // Also attempt web-push endpoint if configured on backend
@@ -1445,7 +1445,7 @@ const StudeCoDB = (function () {
           type: 'message',
           title: 'New message',
           body: (u.fullName || 'Someone') + ': ' + (body || 'Sent an attachment').slice(0, 80),
-          link: 'messages.html'
+          link: 'messages'
         });
       }
     } catch (e) {}
@@ -2137,7 +2137,7 @@ const StudeCoDB = (function () {
           type: 'group_invite',
           title: 'Group invitation',
           body: (u.fullName || 'A friend') + ' invited you to a group',
-          link: 'communities.html#group:' + groupId,
+          link: 'communities#group:' + groupId,
           actorId: u.id
         });
       } catch (e) {}

@@ -1291,6 +1291,7 @@ a:hover {
 
 /* ========== Dark mode (synced with Android Color.kt) ========== */
 [data-theme="dark"] {
+  color-scheme: dark;
   --primary: #60a5fa;
   --primary-dark: #3b82f6;
   --primary-light: #172554;
@@ -1325,6 +1326,7 @@ a:hover {
 [data-theme="dark"] .auth-card,
 [data-theme="dark"] .listing-card,
 [data-theme="dark"] .resource-card { background: var(--card); border-color: var(--border); }
+[data-theme="dark"] .auth-page { background: linear-gradient(135deg, #0b1120 0%, #0f172a 60%, #112233 100%); }
 [data-theme="dark"] .btn-outline { color: var(--text); border-color: var(--border); }
 [data-theme="dark"] .btn-outline:hover { border-color: var(--primary); color: var(--primary); }
 [data-theme="dark"] input, [data-theme="dark"] select, [data-theme="dark"] textarea {

@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="theme-color" content="#1a56db" />
+  <meta name="theme-color" content="#0f172a" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="author" content="Celma Tech">
   <meta name="keywords" content="Stude-Co login, student login Malawi, campus login, university students Malawi, Celma Tech">
@@ -10,6 +10,17 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/styles.css" />
+  <script>
+    /* Apply theme before paint – dark by default */
+    (function () {
+      try {
+        var t = localStorage.getItem("studeco_theme") || "dark";
+        var theme = t === "light" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", theme);
+        if (theme === "light") { var m = document.querySelector('meta[name="theme-color"]'); if (m) m.setAttribute("content", "#1a56db"); }
+      } catch (e) {}
+    })();
+  </script>
   <link rel="icon" href="assets/logo-sm.png" type="image/png" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>

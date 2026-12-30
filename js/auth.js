@@ -193,14 +193,14 @@ const StudeCoAuth = (function () {
   /** Async gate for pages: returns true if allowed to stay, false if redirected. */
   async function ensureEmailConfirmedOrRedirect() {
     if (!emailVerificationRequired()) return true;
-    if (/verify-email(?:\.html)?\/?$/i.test(location.pathname)) return true;
+    if (/verify-email(?:\)?\/?$/i.test(location.pathname)) return true;
     const c = getClient();
     if (!c) return true;
     const { data: { session } } = await c.auth.getSession();
     const authUser = session?.user || null;
     if (!authUser) {
       // May be on verify page after signup with no session — allow verify-email only
-      if (!/verify-email(?:\.html)?\/?$/i.test(location.pathname)) {
+      if (!/verify-email(?:\)?\/?$/i.test(location.pathname)) {
         window.location.href = 'login';
       }
       return false;
@@ -218,7 +218,7 @@ const StudeCoAuth = (function () {
       user.email_verified = false;
       user._emailConfirmedByAuth = false;
       saveLocal(user);
-      window.location.href = 'verify-email.html';
+      window.location.href = 'verify-email';
       return false;
     }
     await syncEmailVerifiedFromAuth(authUser);
@@ -245,7 +245,7 @@ const StudeCoAuth = (function () {
       type: 'signup',
       email,
       options: {
-        emailRedirectTo: (typeof window !== 'undefined' ? window.location.origin : '') + '/verify-email.html'
+        emailRedirectTo: (typeof window !== 'undefined' ? window.location.origin : '') + '/verify-email'
       }
     });
     if (error) return { success: false, message: error.message };
@@ -348,7 +348,7 @@ const StudeCoAuth = (function () {
   async function signUp(formData) {
     const c = getClient();
     if (!c) return { success: false, message: 'Configure Supabase keys in js/config.js' };
-    const verifyRedirect = (typeof window !== 'undefined' ? window.location.origin : '') + '/verify-email.html';
+    const verifyRedirect = (typeof window !== 'undefined' ? window.location.origin : '') + '/verify-email';
     const { data, error } = await c.auth.signUp({
       email: formData.email,
       password: formData.password,
@@ -410,7 +410,7 @@ const StudeCoAuth = (function () {
           type: 'signup',
           email: formData.email,
           options: {
-            emailRedirectTo: window.location.origin + '/verify-email.html'
+            emailRedirectTo: window.location.origin + '/verify-email'
           }
         });
       } catch (e) {}
@@ -475,7 +475,7 @@ const StudeCoAuth = (function () {
 
   function authRedirectBase() {
     // Prefer explicit SITE_URL from config when set; otherwise current origin.
-    // Always append .html-friendly paths so static hosts (Netlify/Vercel/file servers) resolve correctly.
+    // Always append -friendly paths so static hosts (Netlify/Vercel/file servers) resolve correctly.
     const base = (cfg.SITE_URL && !String(cfg.SITE_URL).includes('YOUR_') ? String(cfg.SITE_URL).replace(/\/$/, '') : (typeof window !== 'undefined' ? window.location.origin : ''));
     return base;
   }
@@ -485,11 +485,11 @@ const StudeCoAuth = (function () {
     if (!c) return { success: false, message: 'Configure Supabase keys first' };
     const base = authRedirectBase();
     // Always return to the app shell (never verify-email). Google accounts are OAuth-verified.
-    // Supabase Auth → URL Configuration must allow this exact redirectTo (and /dashboard without .html).
+    // Supabase Auth → URL Configuration must allow this exact redirectTo (and /dashboard without ).
     const { error } = await c.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: base + '/dashboard.html?oauth=google',
+        redirectTo: base + '/dashboard?oauth=google',
         queryParams: { access_type: 'offline', prompt: 'select_account' }
       }
     });
@@ -502,9 +502,9 @@ const StudeCoAuth = (function () {
     if (!c) return { success: false, message: 'Configure Supabase keys first' };
     const base = authRedirectBase();
     // Must match a Redirect URL configured in Supabase Auth → URL Configuration
-    // e.g. https://yourdomain.com/reset-password.html and https://yourdomain.com/reset-password
+    // e.g. https://yourdomain.com/reset-password and https://yourdomain.com/reset-password
     const { error } = await c.auth.resetPasswordForEmail(email, {
-      redirectTo: base + '/reset-password.html'
+      redirectTo: base + '/reset-password'
     });
     if (error) return { success: false, message: error.message };
     return { success: true, message: 'Password reset link sent. Check your email and open the link to set a new password.' };
@@ -614,8 +614,8 @@ const StudeCoAuth = (function () {
       return false;
     }
     // Local cache may lag; restoreSession is source of truth for email_verified
-    if (needsEmailVerification(u) && !/verify-email(?:\.html)?\/?$/i.test(location.pathname)) {
-      window.location.href = 'verify-email.html';
+    if (needsEmailVerification(u) && !/verify-email(?:\)?\/?$/i.test(location.pathname)) {
+      window.location.href = 'verify-email';
       return false;
     }
     return true;
@@ -718,7 +718,7 @@ const StudeCoAuth = (function () {
                 detail: { reason: row.suspended_reason || 'Account suspended by admin' }
               }));
             } catch (e2) {}
-            window.location.href = 'login.html?suspended=1';
+            window.location.href = 'login?suspended=1';
           }
         } catch (e) {}
       })
@@ -731,7 +731,7 @@ const StudeCoAuth = (function () {
       try { window.__STUDECO_FORCE_LOCKED = true; } catch (e) {}
       clearLocal();
       try { getClient().auth.signOut().catch(function () {}); } catch (e2) {}
-      if (typeof location !== 'undefined') location.href = 'login.html?suspended=1';
+      if (typeof location !== 'undefined') location.href = 'login?suspended=1';
       return false;
     }
     return true;
@@ -746,7 +746,7 @@ const StudeCoAuth = (function () {
     if (profile.is_suspended) {
       await c.auth.signOut();
       clearLocal();
-      window.location.href = 'login.html?suspended=1';
+      window.location.href = 'login?suspended=1';
       return null;
     }
     const user = mapProfile(profile, current);
