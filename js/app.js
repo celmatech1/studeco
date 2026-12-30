@@ -204,7 +204,7 @@
         } catch (e) {}
         if (user.is_suspended) {
           try { toast("Your account was suspended by an admin.", "error"); } catch (e2) {}
-          setTimeout(function () { location.href = "login?suspended=1"; }, 400);
+          setTimeout(function () { location.href = "login.html?suspended=1"; }, 400);
           return;
         }
         // Reflect verification / institution in UI without full reload
@@ -1614,33 +1614,33 @@
       var slashPost = clean.match(/^(?:post|p)\/([a-zA-Z0-9-]{4,})/i);
       if (slashPost) {
         try { sessionStorage.setItem("studeco_pending_post_id", slashPost[1]); } catch (eSP) {}
-        location.href = "/post?id=" + encodeURIComponent(slashPost[1]);
+        location.href = "/post.html?id=" + encodeURIComponent(slashPost[1]);
         return;
       }
       var slashGroup = clean.match(/^group\/([a-zA-Z0-9-]{4,})/i);
       if (slashGroup) {
-        location.href = "communities#group:" + encodeURIComponent(slashGroup[1]);
+        location.href = "communities.html#group:" + encodeURIComponent(slashGroup[1]);
         return;
       }
       var slashProfile = clean.match(/^(?:profile|user)\/([a-zA-Z0-9-]{4,})/i);
       if (slashProfile) {
-        location.href = "profile?user=" + encodeURIComponent(slashProfile[1]);
+        location.href = "profile.html?user=" + encodeURIComponent(slashProfile[1]);
         return;
       }
       var slashChat = clean.match(/^chat\/([a-zA-Z0-9-]{4,})/i);
       if (slashChat) {
-        location.href = "messages#conv:" + encodeURIComponent(slashChat[1]);
+        location.href = "messages.html#conv:" + encodeURIComponent(slashChat[1]);
         return;
       }
       if (!link && meta.post_id) {
         try { sessionStorage.setItem("studeco_pending_post_id", meta.post_id); } catch (eN) {}
-        location.href = "/post?id=" + encodeURIComponent(meta.post_id);
+        location.href = "/post.html?id=" + encodeURIComponent(meta.post_id);
         return;
       }
       if (type.indexOf("message") >= 0 || link.indexOf("messages") >= 0 || link === "#messages" || clean === "chat") {
         var convId = meta.conversation_id || "";
         if (!convId && link.indexOf("conv:") >= 0) convId = link.split("conv:")[1].split("&")[0];
-        location.href = convId ? ("messages#conv:" + encodeURIComponent(convId)) : "messages";
+        location.href = convId ? ("messages.html#conv:" + encodeURIComponent(convId)) : "messages.html";
         return;
       }
       if (type.indexOf("group") >= 0 || link.indexOf("group") >= 0 || clean === "communities") {
@@ -1648,46 +1648,46 @@
         if (!gid && link.indexOf("#group:") >= 0) gid = link.split("#group:")[1];
         else if (!gid && link.indexOf("group:") >= 0) gid = link.split("group:")[1];
         gid = String(gid || "").replace(/[^a-zA-Z0-9-]/g, "");
-        location.href = gid ? ("communities#group:" + gid) : "communities";
+        location.href = gid ? ("communities.html#group:" + gid) : "communities.html";
         return;
       }
       if (type.indexOf("friend") >= 0 || link.indexOf("friend") >= 0) {
-        location.href = "profile#friends";
+        location.href = "profile.html#friends";
         return;
       }
       if (type.indexOf("admin") >= 0 || type.indexOf("verify") >= 0 || type.indexOf("institution") >= 0 || type.indexOf("account") >= 0) {
-        location.href = "profile";
+        location.href = "profile.html";
         return;
       }
       if (type.indexOf("opportunity") >= 0 || link.indexOf("opportunit") >= 0) {
-        location.href = "opportunities";
+        location.href = "opportunities.html";
         return;
       }
       if (type.indexOf("market") >= 0 || link.indexOf("market") >= 0) {
-        location.href = "marketplace";
+        location.href = "marketplace.html";
         return;
       }
       if (clean === "study" || link.indexOf("study") >= 0) {
-        location.href = "study";
+        location.href = "study.html";
         return;
       }
       if (clean === "planner" || link.indexOf("planner") >= 0) {
-        location.href = "planner";
+        location.href = "planner.html";
         return;
       }
-      if (clean === "ai" || link.indexOf("ai") >= 0) {
-        location.href = "ai";
+      if (clean === "ai" || link.indexOf("ai.html") >= 0) {
+        location.href = "ai.html";
         return;
       }
       if (clean === "saved") {
-        location.href = "profile#saved";
+        location.href = "profile.html#saved";
         return;
       }
       if (link.indexOf("profile") >= 0 || meta.user_id) {
         var uid = meta.user_id || (link.split("profile:")[1] || "").replace(/[^a-zA-Z0-9-]/g, "");
         if (uid) {
-          location.href = "profile?user=" + encodeURIComponent(uid);
-        } else location.href = "profile";
+          location.href = "profile.html?user=" + encodeURIComponent(uid);
+        } else location.href = "profile.html";
         return;
       }
       if (link.indexOf("post=") >= 0 || link.indexOf("post:") >= 0 || link.indexOf("?post=") >= 0) {
@@ -1695,15 +1695,15 @@
         if (link.indexOf("post=") >= 0) pid = link.split("post=")[1].split("&")[0];
         else if (link.indexOf("post:") >= 0) pid = link.split("post:")[1].split("&")[0];
         pid = (pid || "").replace(/[^a-zA-Z0-9-]/g, "");
-        if (pid) { try { sessionStorage.setItem("studeco_pending_post_id", pid); } catch (eP) {} location.href = "/post?id=" + encodeURIComponent(pid); } else location.href = "/dashboard";
+        if (pid) { try { sessionStorage.setItem("studeco_pending_post_id", pid); } catch (eP) {} location.href = "/post.html?id=" + encodeURIComponent(pid); } else location.href = "/dashboard.html";
         return;
       }
       if (link === "#home" || link === "home") {
-        location.href = "dashboard";
+        location.href = "dashboard.html";
         return;
       }
-      var safeDest = safeUrl(link, "dashboard");
-      location.href = (safeDest.indexOf("") > 0 || safeDest.indexOf("https://") === 0) ? safeDest : "dashboard";
+      var safeDest = safeUrl(link, "dashboard.html");
+      location.href = (safeDest.indexOf(".html") > 0 || safeDest.indexOf("https://") === 0) ? safeDest : "dashboard.html";
     }
 
     document.getElementById("notifBtn")?.addEventListener("click", async function (e) {
@@ -2244,7 +2244,7 @@
               '<div style="margin-top:0.5rem;display:flex;gap:0.5rem;flex-wrap:wrap">' +
               '<button type="button" class="btn btn-sm btn-outline sp-like" data-id="' + p.id + '">Like</button>' +
               '<button type="button" class="btn btn-sm btn-primary sp-comments" data-id="' + p.id + '">Comment</button>' +
-              '<a class="btn btn-sm btn-outline" href="/post?id=' + encodeURIComponent(p.id) + '">Open post</a></div>' +
+              '<a class="btn btn-sm btn-outline" href="/post.html?id=' + encodeURIComponent(p.id) + '">Open post</a></div>' +
               '<div class="comments-box" id="comments-' + p.id + '" style="display:none;margin-top:0.5rem"></div></div>';
           });
         }
@@ -2515,7 +2515,7 @@
           var id = item && item.getAttribute("data-id");
           if (id) {
             try { sessionStorage.setItem("studeco_pending_post_id", id); } catch (eS) {}
-            location.href = "/post?id=" + encodeURIComponent(id);
+            location.href = "/post.html?id=" + encodeURIComponent(id);
           }
         };
       });
@@ -2741,7 +2741,7 @@
             var conv = await StudeCoDB.startDirectConversation(userId);
             var cid = conv && (conv.id || conv);
             if (!cid) throw new Error("Could not start conversation");
-            location.href = "messages#conv:" + encodeURIComponent(cid);
+            location.href = "messages.html#conv:" + encodeURIComponent(cid);
           } catch (e) { toast(e.message, "error"); }
         });
         document.getElementById("btnBlock")?.addEventListener("click", async function () {
@@ -5416,8 +5416,8 @@ if (blocked) {
      * Supports:
      *   /post/{uuid}          (Android share format)
      *   /p/{uuid}
-     *   post?id={uuid}
-     *   post?post={uuid}
+     *   post.html?id={uuid}
+     *   post.html?post={uuid}
      *   #post:{uuid}
      */
     function resolvePostIdFromLocation() {
@@ -5445,8 +5445,8 @@ if (blocked) {
             if (cand) return cand;
           }
         }
-        // post leftover segment after rewrite failure
-        if (parts.length && /post\$/i.test(parts[parts.length - 1]) === false) {
+        // post.html leftover segment after rewrite failure
+        if (parts.length && /post\.html$/i.test(parts[parts.length - 1]) === false) {
           /* no-op */
         }
       } catch (e) {}
@@ -6052,7 +6052,7 @@ if (blocked) {
                 var p = bm.post || bm;
                 var pid = p.id || bm.post_id;
                 if (!pid) return "";
-                return '<a class="saved-post-link" href="/post?id=' + encodeURIComponent(pid) + '">' +
+                return '<a class="saved-post-link" href="/post.html?id=' + encodeURIComponent(pid) + '">' +
                   '<strong>' + escapeHtml((p.author && p.author.full_name) || "Post") + '</strong>' +
                   '<span>' + escapeHtml(String(p.content || "").slice(0, 110)) + '</span></a>';
               }).join("");
@@ -6219,7 +6219,7 @@ if (blocked) {
         setTimeout(function () { if (window.openConversation) openConversation(chatDeepId); }, 350);
       }
     }
-    // Shared post deep link overlay ONLY on dashboard home (prevents double-modal on post)
+    // Shared post deep link overlay ONLY on dashboard home (prevents double-modal on post.html)
     if (page === "home") {
       var postParam = null;
       try { postParam = new URLSearchParams(location.search).get("post"); } catch (e) {}
@@ -6278,7 +6278,7 @@ if (blocked) {
       overlay.onclick = function (e) { if (e.target === overlay) overlay.remove(); };
       overlay.querySelector(".spp-goto").onclick = function () {
         overlay.remove();
-        location.href = "/post?id=" + encodeURIComponent(p.id);
+        location.href = "/post.html?id=" + encodeURIComponent(p.id);
       };
     }
     // Public profile deep links: /profile/{id}, /user/{id}, ?user={id}, #profile:{id}
@@ -6296,7 +6296,7 @@ if (blocked) {
       if (!targetUid) {
         try {
           var pm = (location.pathname || "").match(/\/(?:profile|user)\/([a-zA-Z0-9-]{4,})(?:\/|$)/);
-          if (pm && pm[1] !== "profile") targetUid = pm[1];
+          if (pm && pm[1] !== "profile.html") targetUid = pm[1];
         } catch (eU2) {}
       }
       if (targetUid && (!user || targetUid !== user.id)) {
