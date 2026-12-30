@@ -1,5 +1,5 @@
-/* Stude-Co SW v9 – shell cache + persistent Web Push */
-const CACHE = 'studeco-shell-v9-1.0.5';
+/* Stude-Co SW v11 – shell cache + persistent Web Push */
+const CACHE = 'studeco-shell-v11-1.0.6';
 const SHELL = [
   './',
   './index.html',

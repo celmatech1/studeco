@@ -55,17 +55,19 @@
     if (!el) {
       el = document.createElement("div");
       el.id = "toast";
+      el.setAttribute("role", type === "error" ? "alert" : "status");
       el.style.cssText =
-        "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:12px 20px;border-radius:8px;color:#fff;font-weight:500;z-index:9999;box-shadow:0 4px 12px rgba(0,0,0,.15);transition:opacity .3s;max-width:90vw;text-align:center";
+        "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:12px 20px;border-radius:10px;color:#fff;font-weight:500;font-size:0.9rem;z-index:10050;box-shadow:0 8px 24px rgba(15,23,42,.24);transition:opacity .25s ease;max-width:min(92vw,520px);text-align:center;pointer-events:none;line-height:1.4";
       document.body.appendChild(el);
     }
-    el.style.background = type === "error" ? "#e02424" : type === "success" ? "#0e9f6e" : "#1a56db";
+    el.setAttribute("role", type === "error" ? "alert" : "status");
+    el.style.background = type === "error" ? "#dc2626" : type === "success" ? "#059669" : "#1a56db";
     el.textContent = msg;
     el.style.opacity = "1";
     clearTimeout(el._t);
     el._t = setTimeout(function () {
       el.style.opacity = "0";
-    }, 2800);
+    }, type === "error" ? 4800 : 3000);
   }
   window.toast = toast;
 
@@ -572,11 +574,708 @@
       return t;
     }
 
+    function isVideoMediaUrl(url) {
+      if (window.StudeCoDB && typeof StudeCoDB.isVideoMediaUrl === "function") {
+        return StudeCoDB.isVideoMediaUrl(url);
+      }
+      if (!url) return false;
+      var clean = String(url).split("?")[0].split("#")[0].toLowerCase();
+      return /\.(mp4|mov|webm|mkv|m4v|3gp)$/.test(clean) || clean.indexOf("/post-videos/") >= 0;
+    }
+
+    function formatFileSizeSafe(bytes) {
+      var n = Number(bytes) || 0;
+      if (n < 1024) return n + " B";
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+      return (n / (1024 * 1024)).toFixed(1) + " MB";
+    }
+
+    function urlHostLabel(raw) {
+      try {
+        var u = new URL(String(raw || ""));
+        return u.hostname.replace(/^www\./i, "");
+      } catch (e) {
+        return String(raw || "").replace(/^https?:\/\/(www\.)?/i, "").split("/")[0];
+      }
+    }
+
+    function linkCardHtml(rawUrl) {
+      var safeLink = safeUrl(rawUrl, "");
+      if (!safeLink || safeLink === "#") return "";
+      var host = urlHostLabel(safeLink) || "External link";
+      var shortDisplay = String(rawUrl || safeLink).replace(/^https?:\/\//i, "");
+      if (shortDisplay.length > 74) shortDisplay = shortDisplay.slice(0, 71) + "…";
+      return '<a class="feed-link-card" href="' + escapeHtml(safeLink) + '" target="_blank" rel="noopener noreferrer">' +
+        '<span class="feed-link-card-icon" aria-hidden="true">' +
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>' +
+        '</span>' +
+        '<span class="feed-link-card-copy">' +
+        '<span class="feed-link-card-host">' + escapeHtml(host) + '</span>' +
+        '<span class="feed-link-card-url">' + escapeHtml(shortDisplay) + '</span>' +
+        '</span>' +
+        '<span class="feed-link-card-ext" aria-hidden="true">' +
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>' +
+        '</span></a>';
+    }
+
+    function openMediaLightbox(src, isVideo) {
+      var safeSrc = safeUrl(src, "");
+      if (!safeSrc || safeSrc === "#") return;
+      var old = document.getElementById("studecoMediaLightbox");
+      if (old) old.remove();
+      var overlayEl = document.createElement("div");
+      overlayEl.id = "studecoMediaLightbox";
+      overlayEl.className = "media-lightbox";
+      overlayEl.setAttribute("role", "dialog");
+      overlayEl.setAttribute("aria-modal", "true");
+      overlayEl.innerHTML =
+        '<div class="media-lightbox-bar">' +
+        '<a class="media-lightbox-link" href="' + escapeHtml(safeSrc) + '" target="_blank" rel="noopener noreferrer">Open original</a>' +
+        '<button type="button" class="media-lightbox-close" aria-label="Close preview">&times;</button>' +
+        '</div>' +
+        '<div class="media-lightbox-stage">' +
+        (isVideo
+          ? '<video src="' + escapeHtml(safeSrc) + '" controls autoplay playsinline></video>'
+          : '<img src="' + escapeHtml(safeSrc) + '" alt="Post media preview">') +
+        '</div>';
+      function closeBox() {
+        document.removeEventListener("keydown", onKey);
+        overlayEl.remove();
+      }
+      function onKey(ev) {
+        if (ev.key === "Escape") closeBox();
+      }
+      overlayEl.querySelector(".media-lightbox-close").onclick = closeBox;
+      overlayEl.addEventListener("click", function (ev) {
+        if (ev.target === overlayEl || ev.target.classList.contains("media-lightbox-stage")) closeBox();
+      });
+      document.addEventListener("keydown", onKey);
+      document.body.appendChild(overlayEl);
+    }
+
     function formatPostContent(s) {
       if (!s) return "";
-      var escaped = escapeHtml(s);
-      return escaped.replace(/#([\w]+)/g, '<span class="hashtag" data-tag="$1">#$1</span>')
-        .replace(/\n/g, "<br>");
+      var raw = String(s);
+      // Match full URLs, www. links, common bare domains, or emails while avoiding false positives.
+      var tokenRe = /(https?:\/\/[^\s<>'"]+)|(www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s<>'"]*)?)|([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})|((?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|ac\.mw|mw|io|space|app|dev|ai|co|uk|za|ke|tz|zm|me|info|tv|gg|ly|be|gl|page)\b(?:\/[^\s<>'"]*)?)/gi;
+      var out = "";
+      var last = 0;
+      var match;
+      function decoratePlain(chunk) {
+        return escapeHtml(chunk)
+          .replace(/(^|[^&/\w])#([\w]+)/g, '$1<span class="hashtag" data-tag="$2">#$2</span>')
+          .replace(/\n/g, "<br>");
+      }
+      while ((match = tokenRe.exec(raw)) !== null) {
+        var idx = match.index;
+        var prevChar = idx > 0 ? raw.charAt(idx - 1) : "";
+        // Skip bare domain/www matches glued inside words or emails (e.g. foo@bar.com or /path/a.com)
+        if (!match[1] && !match[3] && prevChar && /[a-z0-9_/@.]/i.test(prevChar)) {
+          continue;
+        }
+        var token = match[0];
+        var trailing = "";
+        while (token.length > 0 && /[.,!?;:'"]$/.test(token)) {
+          trailing = token.slice(-1) + trailing;
+          token = token.slice(0, -1);
+        }
+        // Strip unmatched trailing ) or ]
+        while (token.length > 0 && ((token.slice(-1) === ")" && (token.split("(").length <= token.split(")").length)) || (token.slice(-1) === "]" && (token.split("[").length <= token.split("]").length)))) {
+          trailing = token.slice(-1) + trailing;
+          token = token.slice(0, -1);
+        }
+        out += decoratePlain(raw.slice(last, idx));
+        var href = "";
+        if (match[3]) {
+          href = "mailto:" + token;
+        } else if (match[1]) {
+          href = safeUrl(token, "");
+        } else {
+          href = safeUrl("https://" + token, "");
+        }
+        if (href && href !== "#") {
+          var isEmail = !!match[3];
+          out += '<a class="post-link" href="' + escapeHtml(href) + '"' +
+            (isEmail ? "" : ' target="_blank" rel="noopener noreferrer"') +
+            ">" + escapeHtml(token) + "</a>" + decoratePlain(trailing);
+        } else {
+          out += decoratePlain(token + trailing);
+        }
+        last = idx + match[0].length;
+      }
+      out += decoratePlain(raw.slice(last));
+      return out;
+    }
+
+    function composerIcon(name) {
+      var paths = {
+        image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>',
+        video: '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>',
+        link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+        close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+        globe: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+        campus: '<path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/>',
+        book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
+        file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
+        slides: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+        note: '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>',
+        users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+        lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+        calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
+        external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
+        download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+        eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+        copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+        plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+        search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+        shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+        bookmark: '<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>',
+        arrowLeft: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+        upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>'
+      };
+      return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (paths[name] || "") + '</svg>';
+    }
+
+    function postTypeMeta(rawType) {
+      var t = String(rawType || "discussion").toLowerCase();
+      if (t === "question") return { key: "question", label: "Question", prompt: "Ask a clear question and add context or what you have tried so classmates can help…" };
+      if (t === "resource") return { key: "resource", label: "Resource", prompt: "Describe the study notes, past paper, video walkthrough, or link you are sharing…" };
+      if (t === "update") return { key: "update", label: "Campus update", prompt: "Share an announcement, timetable change, event, or campus highlight…" };
+      return { key: "discussion", label: "Discussion", prompt: "Start a thoughtful discussion, share a tip, or paste a helpful link…" };
+    }
+
+    function postRawStore() {
+      if (!window.__STUDECO_POST_RAW) window.__STUDECO_POST_RAW = {};
+      return window.__STUDECO_POST_RAW;
+    }
+
+    function setProgressBar(wrapEl, pct, label) {
+      if (!wrapEl) return;
+      if (pct === null || pct === undefined) {
+        wrapEl.style.display = "none";
+        return;
+      }
+      wrapEl.style.display = "block";
+      var fill = wrapEl.querySelector(".upload-progress-fill");
+      var txt = wrapEl.querySelector(".upload-progress-label");
+      var clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      if (fill) fill.style.width = clamped + "%";
+      if (txt) txt.textContent = label || ("Uploading… " + clamped + "%");
+    }
+
+    function setInlineError(el, msg) {
+      if (!el) return;
+      if (!msg) {
+        el.style.display = "none";
+        el.textContent = "";
+      } else {
+        el.style.display = "block";
+        el.textContent = msg;
+      }
+    }
+
+    function normalizeLinkInput(raw) {
+      var s = String(raw || "").trim();
+      if (!s) return "";
+      if (window.StudeCoDB && typeof StudeCoDB.normalizeExternalUrl === "function") {
+        return StudeCoDB.normalizeExternalUrl(s) || "";
+      }
+      if (/^(javascript|vbscript|data):/i.test(s)) throw new Error("Only http:// or https:// links are allowed");
+      var candidate = /^https?:\/\//i.test(s) ? s : ("https://" + s);
+      var parsed = new URL(candidate);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("Only http:// or https:// links are allowed");
+      return parsed.href;
+    }
+
+    function openScModal(opts) {
+      opts = opts || {};
+      var prevActive = document.activeElement;
+      var prevOverflow = document.body.style.overflow;
+      var overlay = document.createElement("div");
+      overlay.className = "sc-modal-overlay";
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      if (opts.title) overlay.setAttribute("aria-label", opts.title);
+      var sizeCls = opts.size === "lg" ? " is-lg" : (opts.size === "sm" ? " is-sm" : "");
+      overlay.innerHTML =
+        '<div class="sc-modal-dialog' + sizeCls + '">' +
+        (opts.hideHeader ? "" :
+          '<div class="sc-modal-head">' +
+          '<div class="sc-modal-titles"><h3>' + escapeHtml(opts.title || "") + '</h3>' +
+          (opts.subtitle ? '<p>' + escapeHtml(opts.subtitle) + '</p>' : '') + '</div>' +
+          '<button type="button" class="pc-close sc-modal-close" aria-label="Close">' + composerIcon("close") + '</button></div>') +
+        '<div class="sc-modal-body">' + (opts.bodyHtml || "") + '</div></div>';
+      document.body.appendChild(overlay);
+      document.body.style.overflow = "hidden";
+      var closed = false;
+      function onKey(ev) {
+        if (ev.key === "Escape") close();
+      }
+      function close() {
+        if (closed) return;
+        closed = true;
+        document.removeEventListener("keydown", onKey);
+        document.body.style.overflow = prevOverflow;
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+        if (typeof opts.onClose === "function") opts.onClose();
+        if (prevActive && typeof prevActive.focus === "function") {
+          try { prevActive.focus(); } catch (e) {}
+        }
+      }
+      document.addEventListener("keydown", onKey);
+      overlay.addEventListener("click", function (ev) {
+        if (ev.target === overlay) close();
+      });
+      var closeBtn = overlay.querySelector(".sc-modal-close");
+      if (closeBtn) closeBtn.onclick = close;
+      return { overlay: overlay, dialog: overlay.querySelector(".sc-modal-dialog"), body: overlay.querySelector(".sc-modal-body"), close: close };
+    }
+
+    function openPdfPreviewModal(url, title) {
+      var safe = safeUrl(url, "");
+      if (!safe || safe === "#") return;
+      openScModal({
+        title: title || "Document preview",
+        subtitle: urlHostLabel(safe),
+        size: "lg",
+        bodyHtml:
+          '<div class="pdf-preview-bar">' +
+          '<a class="btn btn-primary btn-sm" href="' + escapeHtml(safe) + '" target="_blank" rel="noopener noreferrer">' + composerIcon("external") + ' <span>Open in new tab</span></a>' +
+          '<a class="btn btn-outline btn-sm" href="' + escapeHtml(safe) + '" download rel="noopener noreferrer">' + composerIcon("download") + ' <span>Download</span></a>' +
+          '</div>' +
+          '<div class="pdf-preview-frame-wrap">' +
+          '<iframe src="' + escapeHtml(safe) + '" title="' + escapeHtml(title || "PDF preview") + '" loading="lazy"></iframe>' +
+          '</div>' +
+          '<p class="pdf-preview-note">If your browser blocks inline PDF previews, use "Open in new tab" above.</p>'
+      });
+    }
+
+    function groupAvatarTone(name) {
+      var tones = ["indigo", "teal", "amber", "slate", "emerald", "sky"];
+      var s = String(name || "G");
+      var h = 0;
+      for (var i = 0; i < s.length; i++) h = ((h * 31) + s.charCodeAt(i)) >>> 0;
+      return tones[h % tones.length];
+    }
+
+    function groupMonogramHtml(g, sizeCls) {
+      var cls = sizeCls || "group-card-avatar";
+      var img = safeUrl((g && (g.avatar_url || g.cover_url || g.icon_url)) || "", "");
+      if (img && img !== "#") {
+        return '<img class="' + cls + '" src="' + escapeHtml(img) + '" alt="' + escapeHtml((g && g.name) || "Group") + '" loading="lazy">';
+      }
+      var words = String((g && g.name) || "G").trim().split(/\s+/).filter(Boolean);
+      var mono = words.length >= 2 ? (words[0].charAt(0) + words[1].charAt(0)) : String(words[0] || "G").slice(0, 2);
+      return '<div class="' + cls + ' group-card-avatar-fallback tone-' + groupAvatarTone(g && g.name) + '" aria-hidden="true">' + escapeHtml(mono.toUpperCase()) + '</div>';
+    }
+
+    function formatCalendarDate(raw) {
+      if (!raw) return "";
+      var s = String(raw).trim();
+      var m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      var dt = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(s);
+      if (isNaN(dt.getTime())) return s;
+      try {
+        return dt.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+      } catch (e) {
+        return m ? (m[3] + "/" + m[2] + "/" + m[1]) : s;
+      }
+    }
+
+    function opportunityDeadlineMeta(raw) {
+      if (!raw) return { status: "rolling", label: "Rolling deadline", dateText: "", days: null, pct: 0 };
+      var s = String(raw).trim();
+      var m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      var target = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(s);
+      if (isNaN(target.getTime())) return { status: "open", label: s, dateText: s, days: null, pct: 0 };
+      var now = new Date();
+      var today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      var days = Math.round((target.getTime() - today.getTime()) / 86400000);
+      var dateText = formatCalendarDate(raw);
+      if (days < 0) return { status: "expired", label: "Closed", dateText: dateText, days: days, pct: 100 };
+      if (days === 0) return { status: "soon", label: "Closes today", dateText: dateText, days: 0, pct: 98 };
+      if (days <= 7) return { status: "soon", label: "Closing in " + days + " day" + (days === 1 ? "" : "s"), dateText: dateText, days: days, pct: Math.max(70, Math.round(((30 - days) / 30) * 100)) };
+      if (days <= 30) return { status: "open", label: days + " days left", dateText: dateText, days: days, pct: Math.max(12, Math.round(((30 - days) / 30) * 100)) };
+      return { status: "open", label: "Open", dateText: dateText, days: days, pct: 8 };
+    }
+
+    function resourceFileMeta(r) {
+      var url = String((r && r.file_url) || "");
+      var mime = String((r && (r.mime_type || r.file_type)) || "").toLowerCase();
+      var cleanUrl = url.split("?")[0].split("#")[0].toLowerCase();
+      var rtype = String((r && r.resource_type) || "notes").toLowerCase();
+      var extMatch = cleanUrl.match(/\.([a-z0-9]{2,5})$/);
+      var ext = extMatch ? extMatch[1].toUpperCase() : "";
+      var isVideo = isVideoMediaUrl(url) || mime.indexOf("video/") === 0;
+      var isImage = !isVideo && (mime.indexOf("image/") === 0 || /\.(png|jpe?g|webp|gif|heic|heif)$/.test(cleanUrl));
+      var isPdf = mime.indexOf("pdf") >= 0 || /\.pdf$/.test(cleanUrl);
+      var isSlides = rtype === "slides" || /\.(ppt|pptx)$/.test(cleanUrl) || mime.indexOf("presentation") >= 0;
+      var isSheet = /\.(xls|xlsx|csv)$/.test(cleanUrl) || mime.indexOf("sheet") >= 0 || mime.indexOf("csv") >= 0;
+      var isDoc = /\.(doc|docx|txt|rtf)$/.test(cleanUrl) || mime.indexOf("word") >= 0 || mime.indexOf("text/") === 0;
+      var kind = "link", label = "Link", icon = "link";
+      if (isVideo) { kind = "video"; label = ext || "Video"; icon = "video"; }
+      else if (isImage) { kind = "image"; label = ext || "Image"; icon = "image"; }
+      else if (isPdf) { kind = "pdf"; label = "PDF"; icon = "file"; }
+      else if (isSlides) { kind = "slides"; label = ext || "Slides"; icon = "slides"; }
+      else if (isSheet) { kind = "sheet"; label = ext || "Sheet"; icon = "file"; }
+      else if (isDoc) { kind = "doc"; label = ext || "Doc"; icon = "note"; }
+      else if (rtype === "past_paper") { kind = "paper"; label = "Paper"; icon = "book"; }
+      else if (rtype === "guide") { kind = "guide"; label = "Guide"; icon = "book"; }
+      else if (!url) { kind = "note"; label = "Note"; icon = "note"; }
+      return { kind: kind, label: label, ext: ext, icon: icon, isImage: isImage, isVideo: isVideo, isPdf: isPdf, hasFile: !!url };
+    }
+
+    function resourceCardHtml(r, opts) {
+      opts = opts || {};
+      var safeLink = r.file_url ? safeUrl(r.file_url, "") : "";
+      var hasLink = safeLink && safeLink !== "#";
+      var fm = resourceFileMeta(r);
+      var isOwner = user && (r.uploader_id === user.id || (r.uploader && r.uploader.id === user.id));
+      var isSaved = !!(opts.savedMap && opts.savedMap[r.id]);
+      var typeText = r.resource_type ? String(r.resource_type).replace(/_/g, " ") : "Resource";
+      var metaParts = [r.subject, typeText];
+      if (r.file_size && Number(r.file_size) > 0) metaParts.push(formatFileSizeSafe(Number(r.file_size)));
+      metaParts = metaParts.filter(Boolean);
+      var byLine = ["By " + ((r.uploader && r.uploader.full_name) || "Student"), timeAgo(r.created_at)].filter(Boolean).join(" · ");
+      var desc = String(r.description || "").trim();
+      var previewBtn = "";
+      if (hasLink && (fm.isImage || fm.isVideo || fm.isPdf)) {
+        previewBtn = '<button type="button" class="btn btn-sm btn-outline res-preview" data-src="' + escapeHtml(safeLink) + '" data-kind="' + fm.kind + '" data-title="' + escapeHtml(r.title || "Resource") + '">' + composerIcon("eye") + ' <span>Preview</span></button>';
+      }
+      var hostHint = hasLink ? '<span class="res-host">' + escapeHtml(urlHostLabel(safeLink)) + '</span>' : "";
+      return '<article class="resource-card res-kind-' + fm.kind + '" data-rid="' + escapeHtml(r.id) + '">' +
+        '<div class="res-card-top">' +
+        '<div class="res-file-tile is-' + fm.kind + '" aria-hidden="true">' + composerIcon(fm.icon) + '<span>' + escapeHtml(fm.label) + '</span></div>' +
+        '<div class="res-card-head">' +
+        '<div class="res-kicker">' + metaParts.map(escapeHtml).join(" · ") + '</div>' +
+        '<h3 class="res-title">' + escapeHtml(r.title || "Untitled resource") + '</h3>' +
+        '<div class="res-byline">' + escapeHtml(byLine) + (hostHint ? " · " + hostHint : "") + '</div>' +
+        '</div></div>' +
+        (desc ? '<p class="res-desc">' + formatPostContent(desc) + '</p>' : '') +
+        '<div class="res-actions">' +
+        '<div class="res-actions-main">' +
+        (hasLink ? '<a class="btn btn-sm btn-primary" href="' + escapeHtml(safeLink) + '" target="_blank" rel="noopener noreferrer">' + composerIcon(fm.hasFile && !fm.isPdf && !fm.isImage && !fm.isVideo ? "download" : "external") + ' <span>Open</span></a>' : "") +
+        previewBtn +
+        (opts.allowSave !== false ? '<button type="button" class="btn btn-sm btn-outline res-bm' + (isSaved ? " is-saved" : "") + '" data-id="' + escapeHtml(r.id) + '">' + composerIcon("bookmark") + ' <span>' + (isSaved ? "Saved" : "Save") + '</span></button>' : "") +
+        '</div>' +
+        '<div class="res-actions-more">' +
+        (hasLink ? '<button type="button" class="fa-btn res-copy" data-url="' + escapeHtml(safeLink) + '" title="Copy link">Copy link</button>' : "") +
+        (opts.allowReport !== false ? '<button type="button" class="fa-btn res-report" data-id="' + escapeHtml(r.id) + '">Report</button>' : "") +
+        (isOwner && opts.allowDelete !== false ? '<button type="button" class="fa-btn del-post-btn res-del" data-id="' + escapeHtml(r.id) + '">Delete</button>' : "") +
+        '</div></div></article>';
+    }
+
+    function bindResourceCardActions(root, opts) {
+      if (!root) return;
+      opts = opts || {};
+      root.querySelectorAll(".res-preview").forEach(function (b) {
+        b.onclick = function () {
+          var src = b.getAttribute("data-src");
+          var kind = b.getAttribute("data-kind");
+          var title = b.getAttribute("data-title") || "Resource preview";
+          if (!src) return;
+          if (kind === "video") openMediaLightbox(src, true);
+          else if (kind === "image") openMediaLightbox(src, false);
+          else if (kind === "pdf") openPdfPreviewModal(src, title);
+        };
+      });
+      root.querySelectorAll(".res-copy").forEach(function (b) {
+        b.onclick = function () {
+          copyTextToClipboard(b.getAttribute("data-url") || "", "Resource link copied");
+        };
+      });
+      root.querySelectorAll(".res-bm").forEach(function (b) {
+        b.onclick = async function () {
+          try {
+            var on = await StudeCoDB.toggleResourceBookmark(b.dataset.id);
+            b.classList.toggle("is-saved", on);
+            var span = b.querySelector("span");
+            if (span) span.textContent = on ? "Saved" : "Save";
+            if (opts.savedMap) {
+              if (on) opts.savedMap[b.dataset.id] = true;
+              else delete opts.savedMap[b.dataset.id];
+            }
+            if (typeof opts.onBookmarkChange === "function") opts.onBookmarkChange(b.dataset.id, on);
+            toast(on ? "Saved to your Study Hub" : "Removed from saved", "success");
+          } catch (e) { toast(e.message || "Could not update bookmark", "error"); }
+        };
+      });
+      root.querySelectorAll(".res-report").forEach(function (b) {
+        b.onclick = async function () {
+          var reason = prompt("Reason for reporting this resource");
+          if (!reason) return;
+          try {
+            await StudeCoDB.submitReport({ targetType: "resource", targetId: b.dataset.id, reason: reason });
+            toast("Report submitted", "success");
+          } catch (e) { toast(e.message, "error"); }
+        };
+      });
+      root.querySelectorAll(".res-del").forEach(function (b) {
+        b.onclick = async function () {
+          if (!confirm("Delete this resource?")) return;
+          try {
+            await StudeCoDB.deleteResource(b.dataset.id);
+            toast("Resource deleted", "success");
+            if (typeof opts.onDeleted === "function") opts.onDeleted(b.dataset.id);
+          } catch (e) { toast(e.message, "error"); }
+        };
+      });
+    }
+
+    function openPostComposerModal(opts) {
+      opts = opts || {};
+      var gid = opts.groupId || null;
+      var groupName = opts.groupName || "";
+      var allowUploads = opts.allowUploads !== false;
+      var draftKey = gid ? ("studeco_group_draft_" + gid) : "studeco_post_draft";
+      var pendingFile = null;
+      var pendingObjUrl = null;
+      var modal = openScModal({
+        title: gid ? ("New post in " + (groupName || "group")) : "Create post",
+        subtitle: gid ? "Visible to members of this community" : ("Posting to " + (user.educationLevel === "secondary" ? "Secondary track" : "University track")),
+        size: "md",
+        bodyHtml:
+          '<div class="pc-modal-inner">' +
+          '<div class="pc-type-row" id="mPostTypeTabs" role="tablist" aria-label="Post type">' +
+          '<button type="button" class="pc-type-btn active" data-ptype="discussion">Discussion</button>' +
+          '<button type="button" class="pc-type-btn" data-ptype="question">Question</button>' +
+          '<button type="button" class="pc-type-btn" data-ptype="resource">Resource</button>' +
+          '<button type="button" class="pc-type-btn" data-ptype="update">Update</button>' +
+          '<input type="hidden" id="mPostType" value="' + escapeHtml(opts.initialType || "discussion") + '"></div>' +
+          '<div class="pc-dropzone" id="mPostDropzone">' +
+          '<textarea id="mPostContent" rows="5" maxlength="5000" placeholder="' + escapeHtml(postTypeMeta(opts.initialType || "discussion").prompt) + '"></textarea>' +
+          '<div id="mPostMediaPreview" class="pc-media-preview" style="display:none"></div>' +
+          '<div id="mPostLinkWrap" class="pc-link-wrap" style="display:none">' +
+          '<div class="pc-link-input-row">' + composerIcon("link") +
+          '<input id="mPostLink" type="url" inputmode="url" placeholder="https://example.com/resource-or-article" autocomplete="off">' +
+          '<button type="button" class="pc-link-clear" id="mClearPostLink" title="Remove link" aria-label="Remove link">' + composerIcon("close") + '</button></div>' +
+          '<div id="mPostLinkHint" class="pc-link-hint"></div>' +
+          '<div id="mPostLinkPreview"></div></div>' +
+          '<div id="mPostUploadError" class="inline-upload-error" role="alert" style="display:none"></div>' +
+          '<div id="mPostUploadProgress" class="upload-progress-wrap" style="display:none">' +
+          '<div class="upload-progress-label">Preparing upload…</div>' +
+          '<div class="upload-progress-track"><div class="upload-progress-fill" style="width:0%"></div></div></div></div>' +
+          '<div class="composer-meta"><span id="mPostCharCount">0 / 5000</span><span class="composer-hint">Drop or paste a photo/video · Ctrl+Enter to publish</span></div>' +
+          '<div class="pc-toolbar">' +
+          '<div class="pc-tools">' +
+          (allowUploads ? '<label class="pc-tool-btn" title="Add photo (max 10 MB)">' + composerIcon("image") + '<span>Photo</span><input type="file" id="mPostImage" accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/*" style="display:none"></label>' : "") +
+          (allowUploads ? '<label class="pc-tool-btn" title="Add video (max 50 MB)">' + composerIcon("video") + '<span>Video</span><input type="file" id="mPostVideo" accept="video/mp4,video/quicktime,video/webm,video/3gpp,video/x-matroska,video/x-m4v,video/*" style="display:none"></label>' : "") +
+          '<button type="button" class="pc-tool-btn" id="mTogglePostLink">' + composerIcon("link") + '<span>Link</span></button>' +
+          '</div>' +
+          '<div class="pc-submit-group">' +
+          (gid ? '<span class="pc-scope-label">' + composerIcon("users") + ' Group only</span>' :
+            '<select id="mPostVis" class="pc-vis-select" aria-label="Post visibility"><option value="public">Public</option><option value="institution">My institution</option><option value="programme">Programme only</option></select>') +
+          '<button class="btn btn-sm btn-outline" id="mCancelPost" type="button">Cancel</button>' +
+          '<button class="btn btn-sm btn-primary" id="mSubmitPost" type="button">Publish</button></div></div></div>',
+        onClose: function () {
+          if (pendingObjUrl) { try { URL.revokeObjectURL(pendingObjUrl); } catch (eR) {} pendingObjUrl = null; }
+        }
+      });
+
+      var body = modal.body;
+      var textEl = body.querySelector("#mPostContent");
+      var typeEl = body.querySelector("#mPostType");
+      var visEl = body.querySelector("#mPostVis");
+      var dropEl = body.querySelector("#mPostDropzone");
+      var prevEl = body.querySelector("#mPostMediaPreview");
+      var imgEl = body.querySelector("#mPostImage");
+      var vidEl = body.querySelector("#mPostVideo");
+      var linkWrap = body.querySelector("#mPostLinkWrap");
+      var linkEl = body.querySelector("#mPostLink");
+      var linkHint = body.querySelector("#mPostLinkHint");
+      var linkPrev = body.querySelector("#mPostLinkPreview");
+      var errEl = body.querySelector("#mPostUploadError");
+      var progEl = body.querySelector("#mPostUploadProgress");
+      var ccEl = body.querySelector("#mPostCharCount");
+      var submitBtn = body.querySelector("#mSubmitPost");
+
+      // Restore draft
+      try {
+        var savedDraft = localStorage.getItem(draftKey);
+        if (savedDraft) {
+          textEl.value = savedDraft;
+          ccEl.textContent = savedDraft.length + " / 5000";
+        }
+      } catch (e) {}
+
+      function setType(ptype) {
+        typeEl.value = ptype;
+        body.querySelectorAll("#mPostTypeTabs .pc-type-btn").forEach(function (b) {
+          b.classList.toggle("active", b.getAttribute("data-ptype") === ptype);
+        });
+        textEl.placeholder = postTypeMeta(ptype).prompt;
+      }
+      setType(opts.initialType || "discussion");
+      body.querySelectorAll("#mPostTypeTabs .pc-type-btn").forEach(function (b) {
+        b.onclick = function () { setType(b.getAttribute("data-ptype") || "discussion"); };
+      });
+
+      function clearMedia() {
+        if (pendingObjUrl) { try { URL.revokeObjectURL(pendingObjUrl); } catch (eR) {} pendingObjUrl = null; }
+        pendingFile = null;
+        if (imgEl) imgEl.value = "";
+        if (vidEl) vidEl.value = "";
+        prevEl.style.display = "none";
+        prevEl.innerHTML = "";
+      }
+
+      function selectMedia(file) {
+        setInlineError(errEl, "");
+        if (!file) return;
+        var isVid = (window.StudeCoDB && StudeCoDB.isVideoFile) ? StudeCoDB.isVideoFile(file) : /^video\//i.test(file.type || "");
+        var isImg = (window.StudeCoDB && StudeCoDB.isImageFile) ? StudeCoDB.isImageFile(file) : /^image\//i.test(file.type || "");
+        if (!isVid && !isImg) {
+          setInlineError(errEl, "Choose a supported photo (JPEG, PNG, WebP, GIF, HEIC) or video (MP4, MOV, WebM, MKV, M4V, 3GP).");
+          if (imgEl) imgEl.value = "";
+          if (vidEl) vidEl.value = "";
+          return;
+        }
+        var max = isVid ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
+        if (file.size > max) {
+          setInlineError(errEl, (isVid ? "Video" : "Image") + " is too large (" + formatFileSizeSafe(file.size) + "). Maximum allowed is " + (isVid ? "50 MB." : "10 MB."));
+          if (imgEl) imgEl.value = "";
+          if (vidEl) vidEl.value = "";
+          return;
+        }
+        clearMedia();
+        pendingFile = file;
+        pendingObjUrl = URL.createObjectURL(file);
+        var metaText = escapeHtml(file.name || (isVid ? "video" : "photo")) + " · " + formatFileSizeSafe(file.size) + (isVid ? " · Video" : " · Photo");
+        prevEl.style.display = "block";
+        prevEl.innerHTML = '<div class="pc-media-card' + (isVid ? ' is-video' : '') + '">' +
+          (isVid ? '<video id="mVideoPrev" src="' + escapeHtml(pendingObjUrl) + '" controls playsinline muted preload="metadata"></video>' : '<img src="' + escapeHtml(pendingObjUrl) + '" alt="Selected image">') +
+          '<div class="pc-media-footer"><span id="mMediaMeta">' + metaText + '</span>' +
+          '<button type="button" class="btn btn-sm btn-outline" id="mClearMedia">Remove</button></div></div>';
+        if (isVid) {
+          var vEl = prevEl.querySelector("#mVideoPrev");
+          if (vEl) {
+            vEl.addEventListener("loadedmetadata", function () {
+              var mEl = prevEl.querySelector("#mMediaMeta");
+              if (mEl && isFinite(vEl.duration) && vEl.duration > 0) {
+                var mins = Math.floor(vEl.duration / 60);
+                var secs = Math.floor(vEl.duration % 60);
+                mEl.textContent = (file.name || "video") + " · " + formatFileSizeSafe(file.size) + " · " + mins + ":" + (secs < 10 ? "0" : "") + secs;
+              }
+            });
+          }
+        }
+        prevEl.querySelector("#mClearMedia").onclick = clearMedia;
+      }
+
+      if (imgEl) imgEl.onchange = function () { selectMedia(this.files && this.files[0]); };
+      if (vidEl) vidEl.onchange = function () { selectMedia(this.files && this.files[0]); };
+      textEl.addEventListener("input", function () {
+        ccEl.textContent = (textEl.value || "").length + " / 5000";
+        try { localStorage.setItem(draftKey, textEl.value); } catch (e) {}
+      });
+      textEl.addEventListener("keydown", function (ev) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") { ev.preventDefault(); submitBtn.click(); }
+      });
+      textEl.addEventListener("paste", function (ev) {
+        var items = ev.clipboardData && ev.clipboardData.items;
+        if (!items) return;
+        for (var i = 0; i < items.length; i++) {
+          if (items[i].kind === "file" && /^(image|video)\//i.test(items[i].type || "")) {
+            var f = items[i].getAsFile();
+            if (f) { selectMedia(f); break; }
+          }
+        }
+      });
+      ["dragenter", "dragover"].forEach(function (n) {
+        dropEl.addEventListener(n, function (ev) { ev.preventDefault(); dropEl.classList.add("is-dragover"); });
+      });
+      ["dragleave", "drop"].forEach(function (n) {
+        dropEl.addEventListener(n, function (ev) { ev.preventDefault(); dropEl.classList.remove("is-dragover"); });
+      });
+      dropEl.addEventListener("drop", function (ev) {
+        var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+        if (f) selectMedia(f);
+      });
+
+      function updateLinkPreview() {
+        var raw = linkEl.value.trim();
+        if (!raw) { linkHint.textContent = ""; linkHint.className = "pc-link-hint"; linkPrev.innerHTML = ""; return; }
+        try {
+          var norm = normalizeLinkInput(raw);
+          linkHint.textContent = "Clickable link ready · " + urlHostLabel(norm);
+          linkHint.className = "pc-link-hint is-ok";
+          linkPrev.innerHTML = linkCardHtml(norm);
+        } catch (err) {
+          linkHint.textContent = err.message || "Enter a valid http(s) link";
+          linkHint.className = "pc-link-hint is-err";
+          linkPrev.innerHTML = "";
+        }
+      }
+      body.querySelector("#mTogglePostLink").onclick = function () {
+        var show = linkWrap.style.display === "none";
+        linkWrap.style.display = show ? "block" : "none";
+        if (show) linkEl.focus();
+      };
+      body.querySelector("#mClearPostLink").onclick = function () {
+        linkEl.value = "";
+        updateLinkPreview();
+        linkWrap.style.display = "none";
+      };
+      linkEl.addEventListener("input", updateLinkPreview);
+
+      body.querySelector("#mCancelPost").onclick = function () { modal.close(); };
+
+      submitBtn.onclick = async function () {
+        var text = textEl.value.trim();
+        var rawLink = linkEl.value.trim();
+        setInlineError(errEl, "");
+        var normLink = null;
+        if (rawLink) {
+          try { normLink = normalizeLinkInput(rawLink); }
+          catch (le) { setInlineError(errEl, le.message || "Enter a valid link."); return; }
+        }
+        if (!text && !pendingFile && !normLink) {
+          setInlineError(errEl, "Write something, attach a photo/video, or add a link before publishing.");
+          return;
+        }
+        submitBtn.disabled = true; submitBtn.classList.add("is-loading");
+        try {
+          var mediaUrl = null;
+          if (pendingFile) {
+            var isVid = StudeCoDB.isVideoFile ? StudeCoDB.isVideoFile(pendingFile) : /^video\//i.test(pendingFile.type || "");
+            setProgressBar(progEl, 3, isVid ? "Preparing video upload…" : "Preparing photo upload…");
+            var up = await StudeCoDB.uploadPostMedia(pendingFile, {
+              onProgress: function (pct) {
+                setProgressBar(progEl, pct, (isVid ? "Uploading video… " : "Uploading photo… ") + pct + "%");
+              }
+            });
+            mediaUrl = up && up.url;
+          }
+          setProgressBar(progEl, 100, "Publishing post…");
+          await StudeCoDB.createPost({
+            content: text,
+            postType: typeEl.value || "discussion",
+            visibility: gid ? "institution" : ((visEl && visEl.value) || "public"),
+            groupId: gid || null,
+            imageUrl: mediaUrl,
+            linkUrl: normLink
+          });
+          try { localStorage.removeItem(draftKey); } catch (e) {}
+          clearMedia();
+          modal.close();
+          toast(gid ? "Published to group" : "Post published", "success");
+          if (typeof opts.onPublished === "function") opts.onPublished();
+        } catch (e) {
+          setProgressBar(progEl, null);
+          var msg = (e && e.message) || "Could not publish post.";
+          setInlineError(errEl, msg);
+          toast(msg, "error");
+        } finally {
+          submitBtn.disabled = false; submitBtn.classList.remove("is-loading");
+        }
+      };
+
+      if (opts.initialFile) selectMedia(opts.initialFile);
+      if (opts.initialMode === "link") { linkWrap.style.display = "block"; setTimeout(function () { linkEl.focus(); }, 30); }
+      else if (opts.initialMode === "image" && imgEl) { setTimeout(function () { try { imgEl.click(); } catch (e) {} }, 40); }
+      else if (opts.initialMode === "video" && vidEl) { setTimeout(function () { try { vidEl.click(); } catch (e) {} }, 40); }
+      else { setTimeout(function () { textEl.focus(); }, 30); }
+      return modal;
     }
     function applyTheme(theme) {
       document.documentElement.setAttribute("data-theme", theme === "dark" ? "dark" : "light");
@@ -785,10 +1484,9 @@
     async function applyUploadFlagsIn(root) {
       root = root || document;
       if (!uploadsEnabled('post')) {
-        root.querySelectorAll('#postImage, #gPostImg').forEach(function (el) {
-          var lab = el.closest('label');
-          if (lab) lab.style.display = 'none';
-          else el.style.display = 'none';
+        root.querySelectorAll('#postImage, #postVideo, #gPostImg, #gPostVideo, #lImage').forEach(function (el) {
+          var lab = el.closest('label') || el;
+          lab.style.display = 'none';
         });
       }
       if (!uploadsEnabled('chat')) {
@@ -800,8 +1498,10 @@
         if (rf) rf.style.display = 'none';
       }
       if (!uploadsEnabled('avatar')) {
-        var av = root.querySelector('#avatarInput');
-        if (av) { var al = av.closest('label'); if (al) al.style.display = 'none'; }
+        root.querySelectorAll('#avatarInput, #gsAvatar').forEach(function (av) {
+          var al = av.closest('label') || av;
+          al.style.display = 'none';
+        });
       }
     }
 
@@ -1105,23 +1805,54 @@
         '<div id="homePromotedBanners" class="promoted-banner-strip" style="display:none"></div>' +
         '<div class="search-bar"><input id="globalSearch" placeholder="Search students or posts…" aria-label="Search"><button class="btn btn-primary btn-sm" id="doSearch" type="button">Search</button></div>' +
         '<div id="searchResults" style="display:none;margin-bottom:1rem"></div>' +
-        '<div class="dash-grid"><div><div class="feed-card"><div class="feed-header"><strong>Academic feed</strong>' +
+        '<div class="dash-grid"><div>' +
+        '<div class="feed-shell-header">' +
+        '<div class="feed-shell-top">' +
+        '<div><h2 class="feed-shell-title">Academic feed</h2>' +
+        '<p class="feed-shell-sub">' + escapeHtml(user.educationLevel === "secondary" ? "Secondary school track" : "University track") + (user.institution ? (" · " + escapeHtml(instLabel(user.institution))) : "") + '</p></div>' +
         '<button class="btn btn-primary composer-launch" id="openComposer" type="button">New post</button></div>' +
-        '<div class="feed-filter-bar" style="padding:0.75rem 1.25rem 0">' +
+        '<div class="feed-filter-bar">' +
         '<button type="button" data-f="public" class="' + (feedFilter === "public" ? "active" : "") + '">Public</button>' +
         '<button type="button" data-f="institution" class="' + (feedFilter === "institution" ? "active" : "") + '">My institution</button>' +
         '<button type="button" data-f="programme" class="' + (feedFilter === "programme" ? "active" : "") + '">My programme</button>' +
-        '<button type="button" data-f="bookmarks" class="' + (feedFilter === "bookmarks" ? "active" : "") + '">Saved</button></div>' +
-        '<div id="composer" style="display:none;padding:1rem 1.25rem;border-bottom:1px solid var(--border)">' +
-        '<textarea id="postContent" rows="4" maxlength="5000" placeholder="Share a question, tip, resource or campus update…" style="width:100%;padding:0.75rem;border:1px solid var(--border);border-radius:8px;font-family:inherit;resize:vertical"></textarea>' +
-        '<div class="composer-meta"><span id="postCharCount">0 / 5000</span><span class="composer-hint">Public posts may appear in discovery</span></div>' +
-        '<div id="postImagePreview" style="display:none;margin-top:0.5rem"></div>' +
-        '<div style="display:flex;gap:0.5rem;margin-top:0.75rem;flex-wrap:wrap;align-items:center">' +
-        '<select id="postType" style="padding:0.4rem 0.6rem;border-radius:6px;border:1px solid var(--border)"><option value="discussion">Discussion</option><option value="question">Question</option><option value="resource">Resource</option><option value="update">Update</option></select>' +
-        '<select id="postVis" style="padding:0.4rem 0.6rem;border-radius:6px;border:1px solid var(--border)"><option value="institution">Institution</option><option value="public">Public</option><option value="programme">Programme only</option></select>' +
-        '<label class="btn btn-sm btn-outline" style="cursor:pointer;margin:0">Image<input type="file" id="postImage" accept="image/*" style="display:none"></label>' +
-        '<button class="btn btn-sm btn-primary" id="submitPost" type="button">Post</button><button class="btn btn-sm btn-outline" id="cancelPost" type="button">Cancel</button></div></div>' +
-        '<div id="feedList"><div class="empty-state">Loading feed…</div></div></div></div>' +
+        '<button type="button" data-f="bookmarks" class="' + (feedFilter === "bookmarks" ? "active" : "") + '">Saved</button></div></div>' +
+        '<section id="composer" class="post-composer-card" style="display:none" aria-label="Create a post">' +
+        '<div class="pc-header">' +
+        '<div class="pc-author">' + avatarHtml(user.avatar_url, user.fullName || user.email, "sm") +
+        '<div><strong>Create post</strong><span>Posting to ' + escapeHtml(user.educationLevel === "secondary" ? "Secondary track" : "University track") + '</span></div></div>' +
+        '<button type="button" class="pc-close" id="cancelPostTop" aria-label="Close composer">' + composerIcon("close") + '</button></div>' +
+        '<div class="pc-type-row" id="postTypeTabs" role="tablist" aria-label="Post type">' +
+        '<button type="button" class="pc-type-btn active" data-ptype="discussion">Discussion</button>' +
+        '<button type="button" class="pc-type-btn" data-ptype="question">Question</button>' +
+        '<button type="button" class="pc-type-btn" data-ptype="resource">Resource</button>' +
+        '<button type="button" class="pc-type-btn" data-ptype="update">Update</button>' +
+        '<input type="hidden" id="postType" value="discussion"></div>' +
+        '<div class="pc-dropzone" id="postDropzone">' +
+        '<textarea id="postContent" rows="4" maxlength="5000" placeholder="' + escapeHtml(postTypeMeta("discussion").prompt) + '"></textarea>' +
+        '<div id="postMediaPreview" class="pc-media-preview" style="display:none"></div>' +
+        '<div id="postLinkWrap" class="pc-link-wrap" style="display:none">' +
+        '<div class="pc-link-input-row">' + composerIcon("link") +
+        '<input id="postLink" type="url" inputmode="url" placeholder="https://example.com/resource-or-article" autocomplete="off">' +
+        '<button type="button" class="pc-link-clear" id="clearPostLink" title="Remove link" aria-label="Remove link">' + composerIcon("close") + '</button></div>' +
+        '<div id="postLinkHint" class="pc-link-hint"></div></div>' +
+        '<div id="postUploadError" class="inline-upload-error" role="alert" style="display:none"></div>' +
+        '<div id="postUploadProgress" class="upload-progress-wrap" style="display:none">' +
+        '<div class="upload-progress-label">Preparing upload…</div>' +
+        '<div class="upload-progress-track"><div class="upload-progress-fill" style="width:0%"></div></div></div>' +
+        '</div>' +
+        '<div class="composer-meta"><span id="postCharCount">0 / 5000</span><span class="composer-hint">Drop or paste a photo/video · Ctrl+Enter to post</span></div>' +
+        '<div class="pc-toolbar">' +
+        '<div class="pc-tools">' +
+        '<label class="pc-tool-btn" title="Add photo (max 10 MB)">' + composerIcon("image") + '<span>Photo</span><input type="file" id="postImage" accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/*" style="display:none"></label>' +
+        '<label class="pc-tool-btn" title="Add video (max 50 MB)">' + composerIcon("video") + '<span>Video</span><input type="file" id="postVideo" accept="video/mp4,video/quicktime,video/webm,video/3gpp,video/x-matroska,video/x-m4v,video/*" style="display:none"></label>' +
+        '<button type="button" class="pc-tool-btn" id="togglePostLink">' + composerIcon("link") + '<span>Link</span></button>' +
+        '</div>' +
+        '<div class="pc-submit-group">' +
+        '<select id="postVis" class="pc-vis-select" aria-label="Post visibility"><option value="public">Public</option><option value="institution">My institution</option><option value="programme">Programme only</option></select>' +
+        '<button class="btn btn-sm btn-outline" id="cancelPost" type="button">Cancel</button>' +
+        '<button class="btn btn-sm btn-primary" id="submitPost" type="button">Publish</button></div></div>' +
+        '</section>' +
+        '<div id="feedList" class="feed-list"><div class="empty-state">Loading feed…</div></div></div>' +
         '<div class="dash-rail">' +
         '<div class="widget"><h3>Your campus</h3>' +
         '<p class="rail-inst">' + escapeHtml(instLabel(user.institution)) + "</p>" +
@@ -1200,71 +1931,254 @@
           loadFeed();
         };
       });
+      var pendingMediaFile = null;
+      var pendingMediaObjectUrl = null;
+      var composerEl = document.getElementById("composer");
+      var postContentEl = document.getElementById("postContent");
+      var postTypeEl = document.getElementById("postType");
+      var postVisEl = document.getElementById("postVis");
+      var postLinkWrapEl = document.getElementById("postLinkWrap");
+      var postLinkEl = document.getElementById("postLink");
+      var postLinkHintEl = document.getElementById("postLinkHint");
+      var postPreviewEl = document.getElementById("postMediaPreview");
+      var postErrEl = document.getElementById("postUploadError");
+      var postProgEl = document.getElementById("postUploadProgress");
+      var postImgInput = document.getElementById("postImage");
+      var postVidInput = document.getElementById("postVideo");
+      var postDropEl = document.getElementById("postDropzone");
+
+      if (postVisEl && (feedFilter === "public" || feedFilter === "institution" || feedFilter === "programme")) {
+        postVisEl.value = feedFilter;
+      }
+
+      function clearPendingMedia() {
+        if (pendingMediaObjectUrl) {
+          try { URL.revokeObjectURL(pendingMediaObjectUrl); } catch (eRev) {}
+          pendingMediaObjectUrl = null;
+        }
+        pendingMediaFile = null;
+        if (postImgInput) postImgInput.value = "";
+        if (postVidInput) postVidInput.value = "";
+        if (postPreviewEl) { postPreviewEl.style.display = "none"; postPreviewEl.innerHTML = ""; }
+      }
+
+      function selectComposerMedia(file) {
+        setInlineError(postErrEl, "");
+        if (!file) return;
+        var isVid = (window.StudeCoDB && StudeCoDB.isVideoFile) ? StudeCoDB.isVideoFile(file) : /^video\//i.test(file.type || "");
+        var isImg = (window.StudeCoDB && StudeCoDB.isImageFile) ? StudeCoDB.isImageFile(file) : /^image\//i.test(file.type || "");
+        if (!isVid && !isImg) {
+          setInlineError(postErrEl, "Please select a supported photo (JPEG, PNG, WebP, GIF, HEIC) or video (MP4, MOV, WebM, MKV, M4V, 3GP).");
+          if (postImgInput) postImgInput.value = "";
+          if (postVidInput) postVidInput.value = "";
+          return;
+        }
+        var maxBytes = isVid ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
+        if (file.size > maxBytes) {
+          setInlineError(postErrEl, (isVid ? "Video" : "Image") + " is too large (" + formatFileSizeSafe(file.size) + "). Maximum allowed is " + (isVid ? "50 MB" : "10 MB") + ".");
+          if (postImgInput) postImgInput.value = "";
+          if (postVidInput) postVidInput.value = "";
+          return;
+        }
+        clearPendingMedia();
+        pendingMediaFile = file;
+        pendingMediaObjectUrl = URL.createObjectURL(file);
+        var metaText = escapeHtml(file.name || (isVid ? "video" : "photo")) + " · " + formatFileSizeSafe(file.size) + (isVid ? " · Video" : " · Photo");
+        postPreviewEl.style.display = "block";
+        if (isVid) {
+          postPreviewEl.innerHTML =
+            '<div class="pc-media-card is-video">' +
+            '<video id="composerVideoPreview" src="' + escapeHtml(pendingMediaObjectUrl) + '" controls playsinline muted preload="metadata"></video>' +
+            '<div class="pc-media-footer"><span id="composerMediaMeta">' + metaText + '</span>' +
+            '<button type="button" class="btn btn-sm btn-outline" id="clearMediaBtn">Remove</button></div></div>';
+          var vidEl = document.getElementById("composerVideoPreview");
+          if (vidEl) {
+            vidEl.addEventListener("loadedmetadata", function () {
+              var mEl = document.getElementById("composerMediaMeta");
+              if (mEl && isFinite(vidEl.duration) && vidEl.duration > 0) {
+                var mins = Math.floor(vidEl.duration / 60);
+                var secs = Math.floor(vidEl.duration % 60);
+                mEl.textContent = (file.name || "video") + " · " + formatFileSizeSafe(file.size) + " · " + mins + ":" + (secs < 10 ? "0" : "") + secs;
+              }
+            });
+          }
+        } else {
+          postPreviewEl.innerHTML =
+            '<div class="pc-media-card">' +
+            '<img src="' + escapeHtml(pendingMediaObjectUrl) + '" alt="Selected post image">' +
+            '<div class="pc-media-footer"><span>' + metaText + '</span>' +
+            '<button type="button" class="btn btn-sm btn-outline" id="clearMediaBtn">Remove</button></div></div>';
+        }
+        var rm = document.getElementById("clearMediaBtn");
+        if (rm) rm.onclick = clearPendingMedia;
+      }
+
+      function closeComposer(reset) {
+        if (composerEl) composerEl.style.display = "none";
+        setProgressBar(postProgEl, null);
+        setInlineError(postErrEl, "");
+        if (reset) {
+          if (postContentEl) postContentEl.value = "";
+          if (postLinkEl) postLinkEl.value = "";
+          if (postLinkWrapEl) postLinkWrapEl.style.display = "none";
+          if (postLinkHintEl) postLinkHintEl.textContent = "";
+          var cc = document.getElementById("postCharCount");
+          if (cc) cc.textContent = "0 / 5000";
+          clearPendingMedia();
+        }
+      }
+
       document.getElementById("openComposer").onclick = function () {
         if (isFeatureEnabled("allow_create_post") === false) {
           toast("Posting is temporarily disabled by the platform admin", "error");
           return;
         }
-        document.getElementById("composer").style.display = "block";
+        composerEl.style.display = "block";
         try {
           var draft = localStorage.getItem("studeco_post_draft");
-          if (draft && !document.getElementById("postContent").value) document.getElementById("postContent").value = draft;
+          if (draft && !postContentEl.value) {
+            postContentEl.value = draft;
+            var ccel = document.getElementById("postCharCount");
+            if (ccel) ccel.textContent = draft.length + " / 5000";
+          }
         } catch (e) {}
+        if (postContentEl) postContentEl.focus();
       };
-      document.getElementById("postContent").addEventListener("input", function () {
-        var ccel = document.getElementById("postCharCount"); if (ccel) ccel.textContent = (this.value || "").length + " / 5000";
-        try { localStorage.setItem("studeco_post_draft", document.getElementById("postContent").value); } catch (e) {}
-      });
-      document.getElementById("cancelPost").onclick = function () {
-        document.getElementById("composer").style.display = "none";
-        document.getElementById("postContent").value = "";
-        document.getElementById("postImage").value = "";
-        document.getElementById("postImagePreview").style.display = "none";
-        document.getElementById("postImagePreview").innerHTML = "";
-      };
-      var pendingImageFile = null;
-      document.getElementById("postImage").onchange = function (e) {
-        pendingImageFile = e.target.files && e.target.files[0];
-        var prev = document.getElementById("postImagePreview");
-        if (!pendingImageFile) { prev.style.display = "none"; prev.innerHTML = ""; return; }
-        var url = URL.createObjectURL(pendingImageFile);
-        prev.style.display = "block";
-        prev.innerHTML = '<img src="' + url + '" alt="Preview" style="max-height:160px;border-radius:8px;border:1px solid var(--border)"> <button type="button" class="btn btn-sm btn-outline" id="clearImg">Remove</button>';
-        document.getElementById("clearImg").onclick = function () {
-          pendingImageFile = null;
-          document.getElementById("postImage").value = "";
-          prev.style.display = "none"; prev.innerHTML = "";
+
+      document.querySelectorAll("#postTypeTabs .pc-type-btn").forEach(function (btn) {
+        btn.onclick = function () {
+          var ptype = btn.getAttribute("data-ptype") || "discussion";
+          if (postTypeEl) postTypeEl.value = ptype;
+          document.querySelectorAll("#postTypeTabs .pc-type-btn").forEach(function (b) {
+            b.classList.toggle("active", b === btn);
+          });
+          if (postContentEl) postContentEl.placeholder = postTypeMeta(ptype).prompt;
         };
+      });
+
+      postContentEl.addEventListener("input", function () {
+        var ccel = document.getElementById("postCharCount");
+        if (ccel) ccel.textContent = (this.value || "").length + " / 5000";
+        try { localStorage.setItem("studeco_post_draft", postContentEl.value); } catch (e) {}
+      });
+      postContentEl.addEventListener("keydown", function (ev) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          document.getElementById("submitPost").click();
+        }
+      });
+      postContentEl.addEventListener("paste", function (ev) {
+        var items = ev.clipboardData && ev.clipboardData.items;
+        if (!items) return;
+        for (var i = 0; i < items.length; i++) {
+          if (items[i].kind === "file" && (/^(image|video)\//i.test(items[i].type || ""))) {
+            var f = items[i].getAsFile();
+            if (f) {
+              selectComposerMedia(f);
+              break;
+            }
+          }
+        }
+      });
+
+      if (postDropEl) {
+        ["dragenter", "dragover"].forEach(function (evtName) {
+          postDropEl.addEventListener(evtName, function (ev) {
+            ev.preventDefault();
+            postDropEl.classList.add("is-dragover");
+          });
+        });
+        ["dragleave", "drop"].forEach(function (evtName) {
+          postDropEl.addEventListener(evtName, function (ev) {
+            ev.preventDefault();
+            postDropEl.classList.remove("is-dragover");
+          });
+        });
+        postDropEl.addEventListener("drop", function (ev) {
+          var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+          if (f) selectComposerMedia(f);
+        });
+      }
+
+      document.getElementById("togglePostLink").onclick = function () {
+        var show = postLinkWrapEl.style.display === "none";
+        postLinkWrapEl.style.display = show ? "block" : "none";
+        if (show && postLinkEl) postLinkEl.focus();
       };
+      document.getElementById("clearPostLink").onclick = function () {
+        postLinkEl.value = "";
+        postLinkHintEl.textContent = "";
+        postLinkWrapEl.style.display = "none";
+      };
+      postLinkEl.addEventListener("input", function () {
+        var raw = postLinkEl.value.trim();
+        if (!raw) { postLinkHintEl.textContent = ""; postLinkHintEl.className = "pc-link-hint"; return; }
+        try {
+          var norm = normalizeLinkInput(raw);
+          postLinkHintEl.textContent = "Will attach clickable link to " + urlHostLabel(norm);
+          postLinkHintEl.className = "pc-link-hint is-ok";
+        } catch (err) {
+          postLinkHintEl.textContent = err.message || "Enter a valid http(s) link";
+          postLinkHintEl.className = "pc-link-hint is-err";
+        }
+      });
+
+      document.getElementById("cancelPost").onclick = function () { closeComposer(true); };
+      document.getElementById("cancelPostTop").onclick = function () { closeComposer(false); };
+      if (postImgInput) postImgInput.onchange = function (e) { selectComposerMedia(e.target.files && e.target.files[0]); };
+      if (postVidInput) postVidInput.onchange = function (e) { selectComposerMedia(e.target.files && e.target.files[0]); };
+
       document.getElementById("submitPost").onclick = async function () {
         var btn = document.getElementById("submitPost");
-        var content = document.getElementById("postContent").value.trim();
-        if (!content && !pendingImageFile) return toast("Write something or add an image", "error");
+        var content = postContentEl.value.trim();
+        var rawLink = postLinkEl ? postLinkEl.value.trim() : "";
+        setInlineError(postErrEl, "");
+        var normalizedLink = null;
+        if (rawLink) {
+          try { normalizedLink = normalizeLinkInput(rawLink); }
+          catch (lErr) {
+            setInlineError(postErrEl, lErr.message || "Please enter a valid link.");
+            return;
+          }
+        }
+        if (!content && !pendingMediaFile && !normalizedLink) {
+          setInlineError(postErrEl, "Write something, attach a photo/video, or add a link before publishing.");
+          return;
+        }
         btn.disabled = true; btn.classList.add("is-loading");
         try {
-          var imageUrl = null;
-          if (pendingImageFile) {
-            imageUrl = await StudeCoDB.uploadPostImage(pendingImageFile);
+          var mediaUrl = null;
+          if (pendingMediaFile) {
+            var isVid = (window.StudeCoDB && StudeCoDB.isVideoFile) ? StudeCoDB.isVideoFile(pendingMediaFile) : /^video\//i.test(pendingMediaFile.type || "");
+            setProgressBar(postProgEl, 3, isVid ? "Preparing video upload…" : "Preparing photo upload…");
+            var res = await StudeCoDB.uploadPostMedia(pendingMediaFile, {
+              onProgress: function (pct) {
+                setProgressBar(postProgEl, pct, (isVid ? "Uploading video… " : "Uploading photo… ") + pct + "%");
+              }
+            });
+            mediaUrl = res && res.url;
           }
+          setProgressBar(postProgEl, 100, "Publishing post…");
           await StudeCoDB.createPost({
             content: content,
-            postType: document.getElementById("postType").value,
-            visibility: document.getElementById("postVis").value,
-            imageUrl: imageUrl
+            postType: postTypeEl.value,
+            visibility: postVisEl.value,
+            imageUrl: mediaUrl,
+            linkUrl: normalizedLink
           });
-          document.getElementById("postContent").value = "";
-          document.getElementById("postImage").value = "";
-          pendingImageFile = null;
-          document.getElementById("postImagePreview").style.display = "none";
-          document.getElementById("postImagePreview").innerHTML = "";
-          document.getElementById("composer").style.display = "none";
+          closeComposer(true);
           try { localStorage.removeItem("studeco_post_draft"); } catch (e) {}
-          toast("Posted", "success");
-          // Refresh feed without full page navigation; keep filter and scroll top of list
+          toast("Post published!", "success");
           feedOffset = 0;
           loadFeed();
-        } catch (e) { toast(e.message, "error"); }
-        finally { btn.disabled = false; btn.classList.remove("is-loading"); }
+        } catch (e) {
+          setProgressBar(postProgEl, null);
+          var msg = (e && e.message) || "Could not publish post. Please try again.";
+          setInlineError(postErrEl, msg);
+          toast(msg, "error");
+        } finally {
+          btn.disabled = false; btn.classList.remove("is-loading");
+        }
       };
       document.getElementById("doSearch").onclick = runSearch;
       var searchTimer = null;
@@ -1311,15 +2225,19 @@
           html += "<strong>Posts</strong>";
           posts.slice(0, 10).forEach(function (p) {
             var place = p.group_id ? "Group" : (p.visibility === "public" ? "Public feed" : (p.visibility === "programme" ? "Programme" : "Institution feed"));
+            var snippet = (p.content || "").length > 200 ? (p.content.slice(0, 200) + "…") : (p.content || "");
+            var mediaNote = p.image_url ? (isVideoMediaUrl(p.image_url) ? " · Video attached" : " · Photo attached") : "";
             html += '<div style="padding:0.75rem 0;border-top:1px solid var(--border)">' +
               '<div style="display:flex;gap:0.5rem;align-items:center;margin-bottom:0.35rem;cursor:pointer" onclick="viewProfile(\'' + (p.author && p.author.id || "") + '\')">' +
               avatarHtml(p.author && p.author.avatar_url, p.author && p.author.full_name, "sm") +
-              "<div><strong style=\"font-size:0.9rem\">" + escapeHtml((p.author && p.author.full_name) || "Student") + "</strong>" +
-              '<div style="font-size:0.75rem;color:var(--text-muted)">' + escapeHtml(place) + " · " + escapeHtml(instLabel(p.institution) || "") + " · " + timeAgo(p.created_at) + "</div></div></div>" +
-              '<div style="font-size:0.9rem">' + escapeHtml((p.content || "").slice(0, 160)) + "</div>" +
+              "<div><strong style=\"font-size:0.9rem\">" + escapeHtml((p.author && p.author.full_name) || "Student") + verifiedBadgeHtml(p.author) + "</strong>" +
+              '<div style="font-size:0.75rem;color:var(--text-muted)">' + escapeHtml(place) + " · " + escapeHtml(instLabel(p.institution) || "") + " · " + timeAgo(p.created_at) + mediaNote + "</div></div></div>" +
+              '<div style="font-size:0.9rem;line-height:1.5">' + formatPostContent(snippet) + "</div>" +
+              (p.link_url ? linkCardHtml(p.link_url) : "") +
               '<div style="margin-top:0.5rem;display:flex;gap:0.5rem;flex-wrap:wrap">' +
-              '<button type="button" class="btn btn-sm btn-outline sp-like" data-id="' + p.id + '">👍 Like</button>' +
-              '<button type="button" class="btn btn-sm btn-primary sp-comments" data-id="' + p.id + '">Comment</button></div>' +
+              '<button type="button" class="btn btn-sm btn-outline sp-like" data-id="' + p.id + '">Like</button>' +
+              '<button type="button" class="btn btn-sm btn-primary sp-comments" data-id="' + p.id + '">Comment</button>' +
+              '<a class="btn btn-sm btn-outline" href="/post.html?id=' + encodeURIComponent(p.id) + '">Open post</a></div>' +
               '<div class="comments-box" id="comments-' + p.id + '" style="display:none;margin-top:0.5rem"></div></div>';
           });
         }
@@ -1417,30 +2335,56 @@
       var bookmarks = meta.bookmarks || {};
       var canModerate = !!meta.canModerate;
       var groupId = meta.groupId || null;
+      var rawStore = postRawStore();
       var html = posts.map(function (p) {
         if (!p) return "";
+        rawStore[p.id] = String(p.content || "");
         var myRx = reactions[p.id];
         var bookmarked = !!bookmarks[p.id];
         var isAuthor = p.author && p.author.id === user.id;
-        var imgSrc = p.image_url ? safeUrl(p.image_url, "") : "";
-        var img = imgSrc
-          ? '<div class="feed-image"><img src="' + escapeHtml(imgSrc) + '" alt="" loading="lazy"></div>'
-          : "";
-        var safeLink = p.link_url ? safeUrl(p.link_url, "") : "";
-        var edited = p.edited_at ? ' · <span class="feed-edited">edited</span>' : "";
-        var typeLabel = (p.post_type || "discussion").replace(/_/g, " ");
-        return '<article class="feed-item" data-id="' + p.id + '">' +
+        var mediaSrc = p.image_url ? safeUrl(p.image_url, "") : "";
+        var mediaIsVideo = mediaSrc && isVideoMediaUrl(mediaSrc);
+        var mediaHtml = "";
+        if (mediaSrc && mediaSrc !== "#") {
+          if (mediaIsVideo) {
+            mediaHtml = '<div class="feed-video-wrap">' +
+              '<video class="feed-video" src="' + escapeHtml(mediaSrc) + '" controls playsinline preload="metadata"></video>' +
+              '<div class="feed-media-bar"><span>Video attachment</span>' +
+              '<button type="button" class="feed-media-expand" data-src="' + escapeHtml(mediaSrc) + '" data-video="1">Expand</button>' +
+              '<a href="' + escapeHtml(mediaSrc) + '" target="_blank" rel="noopener noreferrer">Open video</a></div></div>';
+          } else {
+            mediaHtml = '<div class="feed-image">' +
+              '<button type="button" class="feed-image-btn" data-src="' + escapeHtml(mediaSrc) + '" aria-label="View full image">' +
+              '<img src="' + escapeHtml(mediaSrc) + '" alt="Post attachment" loading="lazy">' +
+              '</button></div>';
+          }
+        }
+        var linkCard = p.link_url ? linkCardHtml(p.link_url) : "";
+        var tMeta = postTypeMeta(p.post_type);
+        var authorInst = (p.author && p.author.institution) || p.institution || "";
+        var authorProg = (p.author && p.author.programme) || p.programme || "";
+        var subParts = [];
+        if (authorInst) subParts.push(instLabel(authorInst));
+        if (authorProg) subParts.push(authorProg);
+        subParts.push(timeAgo(p.created_at));
+        var editedHtml = p.edited_at ? ' · <span class="feed-edited">Edited</span>' : "";
+        var visIcon = p.visibility === "public" ? composerIcon("globe") : (p.visibility === "programme" ? composerIcon("book") : composerIcon("campus"));
+        var visLabel = p.group_id ? "Group" : (p.visibility === "public" ? "Public" : (p.visibility === "programme" ? "Programme" : "Institution"));
+        var bodyText = String(p.content || "").trim();
+        var bodyHtml = bodyText ? ('<div class="feed-body">' + formatPostContent(bodyText) + '</div>') : '';
+        return '<article class="feed-item feed-type-' + tMeta.key + '" data-id="' + p.id + '">' +
+          '<div class="feed-item-top">' +
+          '<span class="feed-kicker feed-kicker-' + tMeta.key + '">' + escapeHtml(tMeta.label) + '</span>' +
+          '<span class="feed-scope" title="Visibility">' + visIcon + '<span>' + escapeHtml(visLabel) + '</span></span>' +
+          '</div>' +
           '<div class="feed-meta" data-author="' + escapeHtml((p.author && p.author.id) || "") + '">' +
           avatarHtml(p.author && p.author.avatar_url, p.author && p.author.full_name) +
-          '<div><div class="feed-author">' + escapeHtml((p.author && p.author.full_name) || "Student") +
-          verifiedBadgeHtml(p.author) +
-          ' <span class="feed-type">' + escapeHtml(typeLabel) + "</span>" +
-          (p.visibility === "public" ? ' <span class="badge badge-free">Public</span>' : "") +
-          '</div><div class="feed-time">' + timeAgo(p.created_at) + edited + "</div></div></div>" +
-          '<div class="feed-body">' + formatPostContent(p.content) +
-          (safeLink ? '<div class="feed-link-row"><a class="post-link" href="' + escapeHtml(safeLink) + '" target="_blank" rel="noopener noreferrer">' + escapeHtml(p.link_url) + "</a></div>" : "") +
-          "</div>" + img +
+          '<div class="feed-meta-text"><div class="feed-author">' + escapeHtml((p.author && p.author.full_name) || "Student") +
+          verifiedBadgeHtml(p.author) + '</div>' +
+          '<div class="feed-time">' + escapeHtml(subParts.join(" · ")) + editedHtml + '</div></div></div>' +
+          bodyHtml + linkCard + mediaHtml +
           '<div class="feed-actions">' +
+          '<div class="feed-actions-main">' +
           '<button type="button" class="fa-btn like-btn' + (myRx ? " active" : "") + '" data-id="' + p.id + '" title="Like">' +
           actionIcon("heart") + ' <span class="fa-count">' + (p.likes_count || 0) + "</span></button>" +
           '<button type="button" class="fa-btn comment-btn" data-id="' + p.id + '" title="Comment">' +
@@ -1449,10 +2393,12 @@
           actionIcon("bookmark") + " <span>" + (bookmarked ? "Saved" : "Save") + "</span></button>" +
           '<button type="button" class="fa-btn share-btn" data-id="' + p.id + '" title="Share">' +
           actionIcon("share") + " <span>Share</span></button>" +
+          '</div>' +
+          '<div class="feed-actions-more">' +
           (!isAuthor ? '<button type="button" class="fa-btn report-post-btn" data-id="' + p.id + '" title="Report">Report</button>' : "") +
           (isAuthor ? '<button type="button" class="fa-btn edit-post-btn" data-id="' + p.id + '">Edit</button>' : "") +
           (isAuthor || canModerate ? '<button type="button" class="fa-btn del-post-btn" data-id="' + p.id + '">Remove</button>' : "") +
-          "</div>" +
+          '</div></div>' +
           '<div class="comments-box" id="comments-' + p.id + '" hidden></div></article>';
       }).join("");
       if (meta.append) list.insertAdjacentHTML("beforeend", html);
@@ -1544,10 +2490,20 @@
           } catch (e) { toast(e.message, "error"); }
         };
       });
+      list.querySelectorAll(".feed-image-btn").forEach(function (btn) {
+        btn.onclick = function () {
+          openMediaLightbox(btn.getAttribute("data-src"), false);
+        };
+      });
+      list.querySelectorAll(".feed-media-expand").forEach(function (btn) {
+        btn.onclick = function () {
+          openMediaLightbox(btn.getAttribute("data-src"), btn.getAttribute("data-video") === "1");
+        };
+      });
       list.querySelectorAll(".feed-body, .feed-open-post").forEach(function (el) {
         el.style.cursor = "pointer";
         el.onclick = function (e) {
-          if (e.target.closest("a,button")) return;
+          if (e.target.closest("a,button,video,input,textarea,.hashtag")) return;
           var item = el.closest(".feed-item");
           var id = item && item.getAttribute("data-id");
           if (id) {
@@ -1558,9 +2514,10 @@
       });
       list.querySelectorAll(".edit-post-btn").forEach(function (btn) {
         btn.onclick = async function () {
-          var item = list.querySelector('.feed-item[data-id="' + btn.dataset.id + '"]');
+          var pid = btn.dataset.id;
+          var item = list.querySelector('.feed-item[data-id="' + pid + '"]');
           var body = item && item.querySelector(".feed-body");
-          var current = body ? body.innerText : "";
+          var current = (postRawStore()[pid] !== undefined) ? postRawStore()[pid] : (body ? body.innerText : "");
           var next = await openEditModal({
             title: "Edit post",
             hint: "Refine your post for your campus. Keep it clear and respectful.",
@@ -1572,7 +2529,8 @@
           next = next.trim();
           if (!next) return toast("Post cannot be empty", "error");
           try {
-            await StudeCoDB.updatePost(btn.dataset.id, next);
+            await StudeCoDB.updatePost(pid, next);
+            postRawStore()[pid] = next;
             if (body) body.innerHTML = formatPostContent(next);
             toast("Post updated", "success");
           } catch (e) { toast(e.message, "error"); }
@@ -1799,65 +2757,183 @@
     async function renderCommunities() {
       pageTitle.textContent = "Communities";
       window.__studecoRefreshCommunities = function () {
-        if (!document.getElementById("groupForm") || document.getElementById("groupForm").style.display === "block") return;
-        if (document.getElementById("groupsGrid")) renderCommunities();
+        if (document.querySelector(".sc-modal-overlay")) return;
+        if (document.getElementById("groupsList")) renderCommunities();
       };
+      var trackLabel = user.educationLevel === "secondary" ? "secondary school" : "university";
       contentArea.innerHTML =
-        '<div class="page-hero-card"><h2>Study communities</h2><p>Discover public & institution groups for ' +
-        (user.educationLevel === "secondary" ? "secondary school" : "university") +
-        " students. Search, join, or create your own.</p></div>" +
-        '<div id="groupInviteInbox" class="card" style="margin-bottom:1rem;display:none"></div>' +
-        '<div class="card" style="margin-bottom:1.25rem">' +
-        '<div class="group-search-bar">' +
-        '<input id="groupSearch" type="search" placeholder="Search public communities by name…" autocomplete="off">' +
-        '<button class="btn btn-outline btn-sm" type="button" id="btnSearchGroups">Search</button>' +
-        '<button class="btn btn-primary btn-sm" id="btnNewGroup">+ Create community</button></div>' +
-        '<div id="newGroupForm" class="friendly-form" style="display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)">' +
-        '<div class="form-group"><label>Community name</label><input id="gName" placeholder="e.g. Anatomy Year 2"></div>' +
-        '<div class="form-group"><label>Description</label><textarea id="gDesc" placeholder="What is this community about?"></textarea></div>' +
-        '<div class="form-row"><div class="form-group"><label>Type</label><select id="gType"><option value="study">Study group</option><option value="subject">Subject</option><option value="programme">Programme</option><option value="project">Project</option><option value="social">Social / interest</option></select></div>' +
-        '<div class="form-group"><label>Visibility</label><select id="gVis"><option value="public">Public (anyone can find)</option><option value="institution">My institution only</option></select></div></div>' +
-        '<div class="form-row"><div class="form-group"><label>Join approval</label><select id="gApproval"><option value="false">Open join</option><option value="true">Require approval</option></select></div>' +
-        '<div class="form-group"><label>Institution-level</label><select id="gInst"><option value="false">No</option><option value="true">Yes (extra moderation)</option></select></div></div>' +
-        '<div class="form-group"><label>Community rules (optional)</label><textarea id="gRules" rows="2" placeholder="Be respectful. Stay on topic. No spam…"></textarea></div>' +
-        '<button class="btn btn-primary btn-sm" id="submitGroup">Create community</button> <button class="btn btn-outline btn-sm" id="cancelGroup">Cancel</button></div></div>' +
-        '<div class="group-type-filters" id="groupTypeFilters">' +
-        '<button type="button" class="chip active" data-type="all">All</button>' +
-        '<button type="button" class="chip" data-type="study">Study</button>' +
-        '<button type="button" class="chip" data-type="subject">Subject</button>' +
-        '<button type="button" class="chip" data-type="programme">Programme</button>' +
-        '<button type="button" class="chip" data-type="project">Project</button>' +
-        '<button type="button" class="chip" data-type="social">Social</button></div>' +
-        '<h3 style="margin:0.5rem 0 0.75rem;font-size:1rem">Suggested for you</h3>' +
-        '<div id="suggestedGroups" class="suggested-groups"><div class="empty-state" style="padding:0.5rem">Loading suggestions…</div></div>' +
-        '<h3 style="margin:1.25rem 0 0.75rem;font-size:1rem">All communities</h3>' +
-        '<div id="groupsList" class="features-grid"><div class="empty-state">Loading…</div></div>';
+        '<div class="hub-hero">' +
+        '<div class="hub-hero-copy"><h2>Study communities</h2>' +
+        '<p>Organised course hubs, project spaces, and campus groups for ' + escapeHtml(trackLabel) + ' students.</p></div>' +
+        '<button class="btn btn-primary btn-sm" id="btnNewGroup" type="button">' + composerIcon("plus") + ' <span>Create community</span></button></div>' +
+        '<div class="hub-stats-strip" id="commStats">' +
+        '<button type="button" class="hub-stat" data-cjump="my"><strong id="commStatMy">—</strong><span>Joined</span></button>' +
+        '<button type="button" class="hub-stat" data-cjump="all"><strong id="commStatAll">—</strong><span>Available</span></button>' +
+        '<button type="button" class="hub-stat" data-cjump="invites"><strong id="commStatInv">—</strong><span>Invitations</span></button>' +
+        '</div>' +
+        '<div id="groupInviteInbox" class="card comm-invites-card" style="display:none"></div>' +
+        '<section id="myGroupsSection" class="comm-section" style="display:none">' +
+        '<div class="comm-section-head"><h3>My communities</h3><span id="myGroupsCount" class="comm-section-count"></span></div>' +
+        '<div id="myGroupsGrid" class="comm-grid"></div></section>' +
+        '<section id="suggestedSection" class="comm-section" style="display:none">' +
+        '<div class="comm-section-head"><h3>Suggested for you</h3><span class="comm-section-count">Not joined yet</span></div>' +
+        '<div id="suggestedGroups" class="comm-suggested-row"></div></section>' +
+        '<section id="allGroupsSection" class="comm-section">' +
+        '<div class="comm-section-head"><h3>Explore directory</h3><span id="allGroupsCount" class="comm-section-count"></span></div>' +
+        '<div class="comm-toolbar">' +
+        '<div class="comm-search-wrap">' + composerIcon("search") +
+        '<input id="groupSearch" type="search" placeholder="Search by name, course, or description…" autocomplete="off"></div>' +
+        '<select id="groupScopeFilter" class="pc-vis-select" aria-label="Scope">' +
+        '<option value="all">All scopes</option><option value="public">Public only</option><option value="institution">My institution</option></select>' +
+        '<select id="groupSort" class="pc-vis-select" aria-label="Sort communities">' +
+        '<option value="members">Most members</option><option value="newest">Newest</option><option value="name">Name A–Z</option></select>' +
+        '</div>' +
+        '<div class="group-type-filters" id="groupTypeFilters" role="tablist">' +
+        '<button type="button" class="seg-tab active" data-type="all">All</button>' +
+        '<button type="button" class="seg-tab" data-type="study">Study</button>' +
+        '<button type="button" class="seg-tab" data-type="subject">Subject</button>' +
+        '<button type="button" class="seg-tab" data-type="programme">Programme</button>' +
+        '<button type="button" class="seg-tab" data-type="project">Project</button>' +
+        '<button type="button" class="seg-tab" data-type="social">Social</button></div>' +
+        '<div id="groupsList" class="comm-grid"><div class="empty-state">Loading communities…</div></div>' +
+        '</section>';
 
-      document.getElementById("btnNewGroup").onclick = function () {
+      function openCreateGroupModal() {
         if (isFeatureEnabled("allow_create_community") === false || isFeatureEnabled("communities") === false) {
           toast("Creating communities is temporarily disabled by the platform admin", "error");
           return;
         }
-        document.getElementById("newGroupForm").style.display = "block";
-      };
-      document.getElementById("cancelGroup").onclick = function () { document.getElementById("newGroupForm").style.display = "none"; };
+        var m = openScModal({
+          title: "Create community",
+          subtitle: "Set up a focused space for notes, videos, discussions, and polls",
+          size: "md",
+          bodyHtml:
+            '<div class="friendly-form">' +
+            '<div class="form-group"><label for="gName">Community name</label><input id="gName" maxlength="80" placeholder="e.g. Anatomy Year 2"></div>' +
+            '<div class="form-group"><label for="gDesc">Description</label><textarea id="gDesc" rows="3" maxlength="500" placeholder="What will members share and learn here?"></textarea></div>' +
+            '<div class="form-row">' +
+            '<div class="form-group"><label for="gType">Category</label><select id="gType"><option value="study">Study group</option><option value="subject">Subject</option><option value="programme">Programme</option><option value="project">Project</option><option value="social">Social / interest</option></select></div>' +
+            '<div class="form-group"><label for="gVis">Visibility</label><select id="gVis"><option value="public">Public (anyone can find)</option><option value="institution">My institution only</option></select></div></div>' +
+            '<div class="form-row">' +
+            '<div class="form-group"><label for="gApproval">Join approval</label><select id="gApproval"><option value="false">Open join</option><option value="true">Require approval</option></select></div>' +
+            '<div class="form-group"><label for="gInst">Moderation level</label><select id="gInst"><option value="false">Standard</option><option value="true">Institution-level</option></select></div></div>' +
+            '<div class="form-group"><label for="gRules">Community rules (optional)</label><textarea id="gRules" rows="2" maxlength="2000" placeholder="Be respectful. Stay on topic. Cite sources when sharing notes…"></textarea></div>' +
+            '<div id="gCreateErr" class="inline-upload-error" role="alert" style="display:none"></div>' +
+            '<div class="sc-modal-actions">' +
+            '<button class="btn btn-outline btn-sm" type="button" id="cancelGroup">Cancel</button>' +
+            '<button class="btn btn-primary btn-sm" type="button" id="submitGroup">Create community</button></div></div>'
+        });
+        var errBox = m.body.querySelector("#gCreateErr");
+        m.body.querySelector("#cancelGroup").onclick = function () { m.close(); };
+        m.body.querySelector("#submitGroup").onclick = async function () {
+          var btn = m.body.querySelector("#submitGroup");
+          var name = m.body.querySelector("#gName").value.trim();
+          setInlineError(errBox, "");
+          if (!name) { setInlineError(errBox, "Community name is required."); return; }
+          btn.disabled = true; btn.classList.add("is-loading");
+          try {
+            var created = await StudeCoDB.createGroup({
+              name: name,
+              description: m.body.querySelector("#gDesc").value.trim(),
+              groupType: m.body.querySelector("#gType").value,
+              requiresApproval: m.body.querySelector("#gApproval").value === "true",
+              isInstitutionLevel: m.body.querySelector("#gInst").value === "true" || m.body.querySelector("#gVis").value === "institution",
+              visibility: m.body.querySelector("#gVis").value,
+              rules: (m.body.querySelector("#gRules").value || "").trim()
+            });
+            m.close();
+            toast("Community created!", "success");
+            if (created && created.id) openGroup(created.id);
+            else renderCommunities();
+          } catch (e) {
+            setInlineError(errBox, (e && e.message) || "Could not create community.");
+          } finally {
+            btn.disabled = false; btn.classList.remove("is-loading");
+          }
+        };
+      }
+      document.getElementById("btnNewGroup").onclick = openCreateGroupModal;
 
-      // Pending group invitations inbox
+      document.querySelectorAll("#commStats .hub-stat").forEach(function (btn) {
+        btn.onclick = function () {
+          var t = btn.getAttribute("data-cjump");
+          var el = t === "my" ? document.getElementById("myGroupsSection") : (t === "invites" ? document.getElementById("groupInviteInbox") : document.getElementById("allGroupsSection"));
+          if (el && el.style.display !== "none") el.scrollIntoView({ behavior: "smooth", block: "start" });
+        };
+      });
+
+      function groupMemberCount(g) {
+        if (g && g.members && g.members[0] && (g.members[0].count || g.members[0].count === 0)) return Number(g.members[0].count) || 0;
+        if (g && typeof g.member_count === "number") return g.member_count;
+        return 0;
+      }
+      function groupScopeLabel(g) {
+        if (g.visibility === "institution" || g.is_institution_level) return "Institution";
+        if (g.is_private) return "Private";
+        return "Public";
+      }
+      function groupCardHtml(g, role, compact) {
+        var vis = groupScopeLabel(g);
+        var mCount = groupMemberCount(g);
+        var gType = String(g.group_type || "study").replace(/_/g, " ");
+        gType = gType.charAt(0).toUpperCase() + gType.slice(1);
+        var kickerParts = [gType, vis];
+        if (g.requires_approval || g.is_institution_level) kickerParts.push("Approval");
+        var desc = String(g.description || "").trim();
+        var descShort = desc ? (desc.slice(0, compact ? 90 : 130) + (desc.length > (compact ? 90 : 130) ? "…" : "")) : "Focused study group for discussions, files, and polls.";
+        var roleLabel = role ? (role === "admin" ? "Admin" : (role === "moderator" ? "Moderator" : "Member")) : "";
+        return '<article class="comm-card' + (compact ? " is-compact" : "") + '" data-gid="' + escapeHtml(g.id) + '">' +
+          '<div class="comm-card-top">' +
+          groupMonogramHtml(g, "comm-avatar") +
+          '<div class="comm-card-title">' +
+          '<div class="comm-kicker">' + kickerParts.map(escapeHtml).join(" · ") + '</div>' +
+          '<h3>' + escapeHtml(g.name || "Community") + '</h3>' +
+          '</div></div>' +
+          '<p class="comm-desc">' + escapeHtml(descShort) + '</p>' +
+          '<div class="comm-card-foot">' +
+          '<span class="comm-meta tabular-nums">' +
+          (mCount > 0 ? (mCount + " member" + (mCount === 1 ? "" : "s")) : "New community") +
+          (roleLabel ? " · " + roleLabel : "") +
+          '</span>' +
+          (role
+            ? '<button class="btn btn-sm btn-outline" type="button" data-open-gid="' + escapeHtml(g.id) + '">Open</button>'
+            : '<button class="btn btn-sm btn-primary" type="button" data-join-gid="' + escapeHtml(g.id) + '">' + (g.requires_approval || g.is_institution_level ? "Request" : "Join") + '</button>') +
+          '</div></article>';
+      }
+      function bindCommCards(root) {
+        if (!root) return;
+        root.querySelectorAll(".comm-card").forEach(function (card) {
+          card.onclick = function (ev) {
+            if (ev.target.closest("button")) return;
+            openGroup(card.getAttribute("data-gid"));
+          };
+        });
+        root.querySelectorAll("[data-open-gid]").forEach(function (btn) {
+          btn.onclick = function (ev) { ev.stopPropagation(); openGroup(btn.getAttribute("data-open-gid")); };
+        });
+        root.querySelectorAll("[data-join-gid]").forEach(function (btn) {
+          btn.onclick = function (ev) { ev.stopPropagation(); joinGroupAct(btn.getAttribute("data-join-gid")); };
+        });
+      }
+
+      // Pending invitations
       (async function loadGroupInvites() {
         var box = document.getElementById("groupInviteInbox");
-        if (!box || !StudeCoDB.getMyGroupInvitations) return;
+        var statInv = document.getElementById("commStatInv");
+        if (!box || !StudeCoDB.getMyGroupInvitations) { if (statInv) statInv.textContent = "0"; return; }
         try {
           var invs = await StudeCoDB.getMyGroupInvitations();
+          if (statInv) statInv.textContent = String((invs || []).length);
           if (!invs || !invs.length) { box.style.display = "none"; return; }
           box.style.display = "block";
-          box.innerHTML = '<h3 style="margin:0 0 0.75rem;font-size:1.05rem">Group invitations (' + invs.length + ")</h3>" +
+          box.innerHTML = '<div class="comm-section-head"><h3>Pending invitations</h3><span class="comm-section-count tabular-nums">' + invs.length + ' waiting</span></div>' +
             invs.map(function (inv) {
               var g = inv.group || {};
               var inviter = inv.inviter || {};
               return '<div class="group-invite-row" data-iid="' + escapeHtml(inv.id) + '">' +
-                (g.avatar_url ? '<img class="group-avatar-circle" style="width:40px;height:40px;margin:0" src="' + escapeHtml(g.avatar_url) + '" alt="">' : '<div class="feature-icon" style="width:40px;height:40px;font-size:1rem;margin:0">👥</div>') +
-                '<div style="flex:1;min-width:0"><strong>' + escapeHtml(g.name || "Group") + "</strong>" +
-                '<div style="font-size:0.8rem;color:var(--text-muted)">Invited by ' + escapeHtml(inviter.full_name || "a friend") + "</div></div>" +
+                groupMonogramHtml(g, "comm-avatar-sm") +
+                '<div style="flex:1;min-width:0"><strong>' + escapeHtml(g.name || "Group") + '</strong>' +
+                '<div class="comm-meta">Invited by ' + escapeHtml(inviter.full_name || "a classmate") + '</div></div>' +
                 '<button type="button" class="btn btn-sm btn-primary inv-accept" data-id="' + escapeHtml(inv.id) + '">Accept</button>' +
                 '<button type="button" class="btn btn-sm btn-outline inv-decline" data-id="' + escapeHtml(inv.id) + '">Decline</button></div>';
             }).join("");
@@ -1865,7 +2941,7 @@
             btn.onclick = async function () {
               try {
                 var res = await StudeCoDB.respondGroupInvitation(btn.dataset.id, true);
-                toast("Joined group!", "success");
+                toast("Joined group", "success");
                 if (res && res.groupId) openGroup(res.groupId);
                 else renderCommunities();
               } catch (e) { toast(e.message, "error"); }
@@ -1880,255 +2956,465 @@
               } catch (e) { toast(e.message, "error"); }
             };
           });
-        } catch (e) { box.style.display = "none"; }
+        } catch (e) {
+          box.style.display = "none";
+          if (statInv) statInv.textContent = "0";
+        }
       })();
 
-      document.getElementById("submitGroup").onclick = async function () {
-        var name = document.getElementById("gName").value.trim();
-        if (!name) return toast("Name required", "error");
-        try {
-          await StudeCoDB.createGroup({
-            name: name,
-            description: document.getElementById("gDesc").value.trim(),
-            groupType: document.getElementById("gType").value,
-            requiresApproval: document.getElementById("gApproval").value === "true",
-            isInstitutionLevel: document.getElementById("gInst").value === "true" || document.getElementById("gVis").value === "institution",
-            visibility: document.getElementById("gVis").value,
-          rules: (document.getElementById("gRules") && document.getElementById("gRules").value || "").trim()
-          });
-          toast("Group created!", "success");
-          renderCommunities();
-        } catch (e) { toast(e.message, "error"); }
-      };
-      function paintGroups(groups, myIds) {
-        var list = document.getElementById("groupsList");
-        if (!groups.length) {
-          list.innerHTML = '<div class="empty-state"><div class="icon">👥</div><p>No groups match. Create the first one!</p></div>';
-          return;
-        }
-        list.innerHTML = groups.map(function (g) {
-          var member = myIds[g.id];
-          var vis = g.visibility === "institution" || g.is_institution_level ? "Institution" : (g.is_private ? "Private" : "Public");
-          var memberCount = (g.members && g.members[0] && (g.members[0].count || g.members[0].count === 0) ? g.members[0].count : (g.member_count || null));
-          return '<div class="feature-card group-dir-card" style="cursor:pointer" onclick="openGroup(\'' + g.id + '\')">' +
-            (g.avatar_url
-              ? '<img class="group-card-avatar" src="' + escapeHtml(g.avatar_url) + '" alt="">'
-              : '<div class="group-card-avatar group-card-avatar-fallback">' + escapeHtml((g.name || "G").charAt(0).toUpperCase()) + "</div>") +
-            '<div class="group-card-body"><h3>' + escapeHtml(g.name) + "</h3>" +
-            "<p>" + escapeHtml((g.description || "No description").slice(0, 140)) + ((g.description || "").length > 140 ? "…" : "") + "</p>" +
-            '<p class="group-card-meta">' +
-            '<span class="group-type-badge">' + escapeHtml(vis) + "</span> " +
-            '<span class="group-type-badge muted">' + escapeHtml(g.group_type || "study") + "</span>" +
-            (g.requires_approval || g.is_institution_level ? ' <span class="group-type-badge warn">Approval</span>' : "") +
-            (memberCount != null ? " · " + memberCount + " members" : "") +
-            "</p>" +
-            (member
-              ? '<span class="badge badge-new">Joined' + (member === "admin" ? " · Admin" : member === "moderator" ? " · Mod" : "") + "</span>"
-              : '<button class="btn btn-sm btn-primary" onclick="event.stopPropagation();joinGroupAct(\'' + g.id + '\')">Join</button>') +
-            "</div></div>";
-        }).join("");
-      }
       try {
-        var groups = await StudeCoDB.getGroups({ educationLevel: user.educationLevel });
-        var my = await StudeCoDB.myGroups();
+        var results = await Promise.all([
+          StudeCoDB.getGroups({ educationLevel: user.educationLevel }),
+          StudeCoDB.myGroups()
+        ]);
+        var groups = results[0] || [];
+        var my = results[1] || [];
         var myIds = {};
-        my.forEach(function (g) { myIds[g.id] = g.myRole; });
-        paintGroups(groups, myIds);
+        my.forEach(function (g) { myIds[g.id] = g.myRole || "member"; });
+
+        var statMy = document.getElementById("commStatMy");
+        var statAll = document.getElementById("commStatAll");
+        if (statMy) statMy.textContent = String(my.length);
+        if (statAll) statAll.textContent = String(groups.length);
+
+        // My communities section
+        var mySec = document.getElementById("myGroupsSection");
+        var myGrid = document.getElementById("myGroupsGrid");
+        var myCnt = document.getElementById("myGroupsCount");
+        if (my.length && mySec && myGrid) {
+          var countMap = {};
+          groups.forEach(function (g) { countMap[g.id] = groupMemberCount(g); });
+          var myEnriched = my.map(function (g) {
+            return Object.assign({}, g, { member_count: countMap[g.id] != null ? countMap[g.id] : groupMemberCount(g) });
+          });
+          mySec.style.display = "block";
+          if (myCnt) myCnt.textContent = myEnriched.length + " joined";
+          myGrid.innerHTML = myEnriched.map(function (g) { return groupCardHtml(g, g.myRole || "member", true); }).join("");
+          bindCommCards(myGrid);
+        }
+
+        // Suggested unjoined
+        var sugSec = document.getElementById("suggestedSection");
+        var sugEl = document.getElementById("suggestedGroups");
+        var candidates = groups.filter(function (g) { return !myIds[g.id]; })
+          .sort(function (a, b) { return groupMemberCount(b) - groupMemberCount(a); })
+          .slice(0, 6);
+        if (candidates.length && sugSec && sugEl) {
+          sugSec.style.display = "block";
+          sugEl.innerHTML = candidates.map(function (g) { return groupCardHtml(g, null, true); }).join("");
+          bindCommCards(sugEl);
+        }
 
         var activeType = "all";
-        document.querySelectorAll("#groupTypeFilters .chip").forEach(function (chip) {
-          chip.onclick = function () {
-            activeType = chip.getAttribute("data-type") || "all";
-            document.querySelectorAll("#groupTypeFilters .chip").forEach(function (c) {
-              c.classList.toggle("active", c === chip);
+        var searchEl = document.getElementById("groupSearch");
+        var scopeEl = document.getElementById("groupScopeFilter");
+        var sortEl = document.getElementById("groupSort");
+        var allCntEl = document.getElementById("allGroupsCount");
+
+        function applyFiltersAndPaint() {
+          var q = (searchEl ? searchEl.value : "").trim().toLowerCase();
+          var scope = scopeEl ? scopeEl.value : "all";
+          var sortBy = sortEl ? sortEl.value : "members";
+          var filtered = groups.filter(function (g) {
+            if (activeType !== "all" && (g.group_type || "study") !== activeType) return false;
+            if (scope === "public" && (g.visibility === "institution" || g.is_institution_level || g.is_private)) return false;
+            if (scope === "institution" && !(g.visibility === "institution" || g.is_institution_level)) return false;
+            if (q) {
+              var hay = ((g.name || "") + " " + (g.description || "") + " " + (g.group_type || "")).toLowerCase();
+              if (hay.indexOf(q) < 0) return false;
+            }
+            return true;
+          });
+          filtered.sort(function (a, b) {
+            if (sortBy === "name") return String(a.name || "").localeCompare(String(b.name || ""));
+            if (sortBy === "newest") return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+            return groupMemberCount(b) - groupMemberCount(a);
+          });
+          if (allCntEl) allCntEl.textContent = filtered.length + " " + (filtered.length === 1 ? "community" : "communities");
+          var list = document.getElementById("groupsList");
+          if (!list) return;
+          if (!filtered.length) {
+            list.innerHTML = '<div class="empty-state"><p>No communities match your filters.</p>' +
+              '<button type="button" class="btn btn-outline btn-sm" id="resetCommFilters">Reset filters</button></div>';
+            var rb = document.getElementById("resetCommFilters");
+            if (rb) rb.onclick = function () {
+              activeType = "all";
+              if (searchEl) searchEl.value = "";
+              if (scopeEl) scopeEl.value = "all";
+              document.querySelectorAll("#groupTypeFilters .seg-tab").forEach(function (t) {
+                t.classList.toggle("active", t.getAttribute("data-type") === "all");
+              });
+              applyFiltersAndPaint();
+            };
+            return;
+          }
+          list.innerHTML = filtered.map(function (g) { return groupCardHtml(g, myIds[g.id] || null, false); }).join("");
+          bindCommCards(list);
+        }
+
+        document.querySelectorAll("#groupTypeFilters .seg-tab").forEach(function (tab) {
+          tab.onclick = function () {
+            activeType = tab.getAttribute("data-type") || "all";
+            document.querySelectorAll("#groupTypeFilters .seg-tab").forEach(function (t) {
+              t.classList.toggle("active", t === tab);
             });
-            var filtered = activeType === "all" ? groups : (groups || []).filter(function (g) {
-              return (g.group_type || "study") === activeType;
-            });
-            paintGroups(filtered, myIds);
+            applyFiltersAndPaint();
           };
         });
-
-        // Suggested: up to 10 groups user hasn't joined (trending / first open ones)
-        var sug = document.getElementById("suggestedGroups");
-        var candidates = (groups || []).filter(function (g) { return !myIds[g.id]; }).slice(0, 10);
-        if (!candidates.length) {
-          sug.innerHTML = '<p style="color:var(--text-muted);font-size:0.9rem">You are already in the main groups, or none exist yet.</p>';
-        } else {
-          sug.innerHTML = candidates.map(function (g) {
-            return '<div class="suggested-group-card">' +
-              "<strong>" + escapeHtml(g.name) + "</strong>" +
-              '<div style="font-size:0.8rem;color:var(--text-muted);margin:0.35rem 0">' + escapeHtml((g.description || "").slice(0, 80)) + "</div>" +
-              '<button class="btn btn-sm btn-primary" type="button" onclick="joinGroupAct(\'' + g.id + "')\">Join</button> " +
-              '<button class="btn btn-sm btn-outline" type="button" onclick="openGroup(\'' + g.id + "')\">View</button></div>";
-          }).join("");
-        }
-        function runSearch() {
-          var q = (document.getElementById("groupSearch").value || "").trim().toLowerCase();
-          if (!q) { paintGroups(groups, myIds); return; }
-          var filtered = groups.filter(function (g) {
-            return (g.name || "").toLowerCase().indexOf(q) >= 0 || (g.description || "").toLowerCase().indexOf(q) >= 0;
-          });
-          paintGroups(filtered, myIds);
-        }
-        document.getElementById("btnSearchGroups").onclick = runSearch;
-        document.getElementById("groupSearch").onkeydown = function (e) {
-          if (e.key === "Enter") runSearch();
-        };
+        if (searchEl) searchEl.oninput = applyFiltersAndPaint;
+        if (scopeEl) scopeEl.onchange = applyFiltersAndPaint;
+        if (sortEl) sortEl.onchange = applyFiltersAndPaint;
+        applyFiltersAndPaint();
       } catch (e) {
-        document.getElementById("groupsList").innerHTML = '<div class="empty-state"><p>Could not load groups</p></div>';
+        var el = document.getElementById("groupsList");
+        if (el) el.innerHTML = '<div class="empty-state"><p>Could not load communities. Please refresh and try again.</p></div>';
       }
     }
 
     window.joinGroupAct = async function (id) {
       try {
         var r = await StudeCoDB.joinGroup(id);
-        toast(r.pending ? "Join request sent – awaiting approval" : "Joined group!", "success");
+        toast(r.pending ? "Join request sent — awaiting approval" : "Joined community!", "success");
         renderCommunities();
       } catch (e) { toast(e.message, "error"); }
     };
 
-    window.openGroup = async function (groupId) {
-      pageTitle.textContent = "Group";
-      contentArea.innerHTML = '<button type="button" class="back-btn" onclick="navigate(\'communities\', { forceInPage: true })">← Back to communities</button><div class="empty-state">Loading group…</div>';
+    window.openGroup = async function (groupId, initialTab) {
+      pageTitle.textContent = "Community";
+      contentArea.innerHTML = '<button type="button" class="back-btn" onclick="navigate(\'communities\', { forceInPage: true })">← Back to communities</button><div class="empty-state">Loading community…</div>';
       try {
         var g = await StudeCoDB.getGroup(groupId);
         if (!g) {
-          contentArea.innerHTML = '<div class="card group-locked"><p>Group not found</p><button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'communities\')">Back</button></div>';
+          contentArea.innerHTML = '<div class="card group-locked"><p>Community not found</p><button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'communities\')">Back</button></div>';
           return;
         }
-        var members = await StudeCoDB.getGroupMembers(groupId);
-        var membership = await StudeCoDB.isGroupMember(groupId);
+        var metaRes = await Promise.all([
+          StudeCoDB.getGroupMembers(groupId),
+          StudeCoDB.isGroupMember(groupId)
+        ]);
+        var members = metaRes[0] || [];
+        var membership = metaRes[1];
         var isAdmin = membership && (membership.role === "admin" || membership.role === "moderator");
         var isMember = !!membership;
+        pageTitle.textContent = g.name || "Community";
 
         var shareUrl = ((window.StudeCoConfig && (StudeCoConfig.SITE_URL || StudeCoConfig.OFFICIAL_WEBSITE)) || location.origin || "").replace(/\/$/, "") + "/group/" + encodeURIComponent(groupId);
         var groupAppUrl = "studeco://group/" + encodeURIComponent(groupId);
-        var groupImg = safeUrl(g.cover_url || g.icon_url || g.avatar_url || "", "");
-        contentArea.innerHTML =
-          '<div class="group-hero">' +
-          (groupImg ? '<img src="' + escapeHtml(groupImg) + '" alt="" class="group-hero-avatar">' : "") +
-          '<h2 style="font-size:1.5rem;margin-bottom:0.35rem">' + escapeHtml(g.name) + "</h2>" +
-          "<p style=\"opacity:0.9\">" + escapeHtml(g.description || "") + "</p>" +
-          '<p style="font-size:0.85rem;margin-top:0.5rem;opacity:0.8">' + members.length + " members · " + escapeHtml(g.group_type || "community") +
-          (g.requires_approval ? " · Approval required" : "") +
-          (g.is_private ? " · Private" : "") +
-          (g.visibility === "institution" || g.is_institution_level ? " · Institution" : " · Public") + "</p>" +
-          (g.rules ? '<p style="font-size:0.85rem;margin-top:0.5rem;opacity:0.85">Rules: ' + escapeHtml(g.rules) + "</p>" : "") +
-          '<div style="margin-top:1rem;display:flex;flex-wrap:wrap;gap:0.5rem">' +
+        var visLabel = (g.visibility === "institution" || g.is_institution_level) ? "Institution" : (g.is_private ? "Private" : "Public");
+        var typeLabel = String(g.group_type || "study").replace(/_/g, " ");
+        typeLabel = typeLabel.charAt(0).toUpperCase() + typeLabel.slice(1);
+        var rulesText = String(g.rules || "").trim();
+
+        var heroHtml =
+          '<button type="button" class="back-btn" onclick="navigate(\'communities\', { forceInPage: true })">' + composerIcon("arrowLeft") + ' <span>Communities</span></button>' +
+          '<section class="grp-header">' +
+          '<div class="grp-header-main">' +
+          groupMonogramHtml(g, "grp-header-avatar") +
+          '<div class="grp-header-copy">' +
+          '<div class="grp-kicker">' + escapeHtml(typeLabel + " · " + visLabel + (g.requires_approval ? " · Approval required" : "")) + '</div>' +
+          '<h2>' + escapeHtml(g.name || "Community") + '</h2>' +
+          (g.description ? '<p class="grp-desc">' + formatPostContent(g.description) + '</p>' : '') +
+          '<div class="grp-stats-row tabular-nums">' +
+          '<span>' + members.length + ' member' + (members.length === 1 ? "" : "s") + '</span>' +
+          '<span id="grpStatPosts"></span><span id="grpStatResources"></span>' +
+          (membership ? '<span>Role: ' + escapeHtml(membership.role || "member") + '</span>' : '') +
+          '</div></div></div>' +
+          '<div class="grp-header-actions">' +
           (isMember
-            ? '<button class="btn btn-sm" type="button" style="background:rgba(255,255,255,0.2);color:white;border:none" onclick="leaveGroupAct(\'' + groupId + "')\">Leave</button>"
-            : '<button class="btn btn-sm" type="button" style="background:white;color:var(--primary)" onclick="joinGroupAct(\'' + groupId + "')\">" + (g.requires_approval ? "Request to join" : "Join group") + "</button>") +
-          ' <button class="btn btn-sm" type="button" style="background:rgba(255,255,255,0.2);color:white;border:none" id="btnShareGroup">Copy link</button>' +
-          ' <a class="btn btn-sm" style="background:rgba(255,255,255,0.2);color:white;border:none;text-decoration:none" href="' + escapeHtml(groupAppUrl) + '">Open in app</a>' +
-          ' <button class="btn btn-sm" type="button" style="background:rgba(255,255,255,0.2);color:white;border:none" onclick="navigate(\'communities\')">← Back</button></div></div>';
-        setTimeout(function () {
-          var sb = document.getElementById("btnShareGroup");
-          if (sb) sb.onclick = function () {
-            if (navigator.share) {
-              navigator.share({ title: g.name, text: g.description || "Join this Stude-Co group", url: shareUrl }).catch(function () {});
-            } else {
-              copyTextToClipboard(shareUrl, "Group link copied");
-            }
-          };
-        }, 0);
+            ? '<button class="btn btn-outline btn-sm" type="button" id="btnLeaveGrp">Leave</button>'
+            : '<button class="btn btn-primary btn-sm" type="button" onclick="joinGroupAct(\'' + escapeHtml(groupId) + '\')">' + (g.requires_approval ? "Request to join" : "Join community") + '</button>') +
+          '<button class="btn btn-outline btn-sm" type="button" id="btnShareGroup">' + composerIcon("copy") + ' <span>Copy link</span></button>' +
+          '<a class="btn btn-outline btn-sm" href="' + escapeHtml(groupAppUrl) + '">' + composerIcon("external") + ' <span>Open in app</span></a>' +
+          (rulesText ? '<button class="btn btn-outline btn-sm" type="button" id="btnToggleRules">' + composerIcon("shield") + ' <span>Rules</span></button>' : '') +
+          '</div>' +
+          (rulesText ? '<div id="grpRulesDrawer" class="grp-rules-drawer" style="display:none"><strong>Community guidelines</strong><p>' + formatPostContent(rulesText) + '</p></div>' : '') +
+          '</section>';
 
         if (!isMember) {
-          contentArea.innerHTML +=
+          contentArea.innerHTML = heroHtml +
             '<div class="card group-locked" style="margin-top:1rem">' +
-            '<h3 style="margin-bottom:0.5rem">Members only</h3>' +
-            '<p style="color:var(--text-muted);margin-bottom:1rem">Join this community to see posts, resources, and discussions.</p>' +
-            '<button class="btn btn-primary btn-sm" type="button" onclick="joinGroupAct(\'' + groupId + "')\">" +
-            (g.requires_approval ? "Request membership" : "Join to enter") + "</button></div>";
+            '<div class="grp-locked-icon">' + composerIcon("lock") + '</div>' +
+            '<h3>Members only</h3>' +
+            '<p>Join this community to view posts, videos, shared resources, and polls.</p>' +
+            '<button class="btn btn-primary btn-sm" type="button" onclick="joinGroupAct(\'' + escapeHtml(groupId) + '\')">' +
+            (g.requires_approval ? "Request membership" : "Join to enter") + '</button></div>';
+          var sb0 = document.getElementById("btnShareGroup");
+          if (sb0) sb0.onclick = function () { copyTextToClipboard(shareUrl, "Group link copied"); };
+          var rb0 = document.getElementById("btnToggleRules");
+          if (rb0) rb0.onclick = function () {
+            var d = document.getElementById("grpRulesDrawer");
+            if (d) d.style.display = d.style.display === "none" ? "block" : "none";
+          };
           return;
         }
 
-        var requests = isAdmin ? await StudeCoDB.getJoinRequests(groupId) : [];
-        var posts = await StudeCoDB.getPosts({ groupId: groupId, limit: 20 });
-        var resources = await StudeCoDB.getResources({ groupId: groupId });
-        var flags = {};
-        try { flags = await StudeCoDB.getFeatureFlags(); } catch (e) {}
-
-        contentArea.innerHTML +=
-          '<div class="group-tabs">' +
-          '<button type="button" class="active" data-tab="posts">Posts</button>' +
+        contentArea.innerHTML = heroHtml +
+          '<div class="group-tabs" id="groupTabsBar" role="tablist">' +
+          '<button type="button" data-tab="posts">Posts</button>' +
           '<button type="button" data-tab="polls">Polls</button>' +
           '<button type="button" data-tab="resources">Resources</button>' +
           '<button type="button" data-tab="members">Members</button>' +
           '<button type="button" data-tab="invite">Invite</button>' +
-          (isAdmin ? '<button type="button" data-tab="requests">Requests' + (requests.length ? " (" + requests.length + ")" : "") + "</button>" : "") +
+          (isAdmin ? '<button type="button" data-tab="requests" id="tabReqBtn">Requests</button>' : "") +
           (isAdmin ? '<button type="button" data-tab="settings">Settings</button>' : "") +
-          '</div><div id="groupTabContent"></div>';
+          '</div><div id="groupTabContent"><div class="empty-state">Loading…</div></div>';
+
+        var sb = document.getElementById("btnShareGroup");
+        if (sb) sb.onclick = function () {
+          if (navigator.share) {
+            navigator.share({ title: g.name, text: g.description || "Join this Stude-Co community", url: shareUrl }).catch(function () {});
+          } else {
+            copyTextToClipboard(shareUrl, "Group link copied");
+          }
+        };
+        var lb = document.getElementById("btnLeaveGrp");
+        if (lb) lb.onclick = function () { leaveGroupAct(groupId); };
+        var rb = document.getElementById("btnToggleRules");
+        if (rb) rb.onclick = function () {
+          var d = document.getElementById("grpRulesDrawer");
+          if (d) d.style.display = d.style.display === "none" ? "block" : "none";
+        };
+
+        var dataRes = await Promise.all([
+          isAdmin ? StudeCoDB.getJoinRequests(groupId).catch(function () { return []; }) : Promise.resolve([]),
+          StudeCoDB.getPosts({ groupId: groupId, limit: 40 }).catch(function () { return []; }),
+          StudeCoDB.getResources({ groupId: groupId }).catch(function () { return []; }),
+          StudeCoDB.getFeatureFlags().catch(function () { return {}; }),
+          StudeCoDB.getResourceBookmarkIds ? StudeCoDB.getResourceBookmarkIds().catch(function () { return {}; }) : Promise.resolve({})
+        ]);
+        var requests = dataRes[0] || [];
+        var posts = dataRes[1] || [];
+        var resources = dataRes[2] || [];
+        var flags = dataRes[3] || {};
+        var savedResMap = dataRes[4] || {};
+        var postIds = posts.map(function (p) { return p.id; }).filter(Boolean);
+        var rxBm = await Promise.all([
+          postIds.length ? StudeCoDB.getMyReactionMap(postIds).catch(function () { return {}; }) : Promise.resolve({}),
+          postIds.length ? StudeCoDB.getBookmarkMap(postIds).catch(function () { return {}; }) : Promise.resolve({})
+        ]);
+        var reactionMap = rxBm[0] || {};
+        var bookmarkMap = rxBm[1] || {};
+
+        var stP = document.getElementById("grpStatPosts");
+        var stR = document.getElementById("grpStatResources");
+        if (stP) stP.textContent = " · " + posts.length + " post" + (posts.length === 1 ? "" : "s");
+        if (stR) stR.textContent = " · " + resources.length + " resource" + (resources.length === 1 ? "" : "s");
+        var reqBtn = document.getElementById("tabReqBtn");
+        if (reqBtn && requests.length) reqBtn.textContent = "Requests (" + requests.length + ")";
+
+        function setTabLabels() {
+          var bar = document.getElementById("groupTabsBar");
+          if (!bar) return;
+          var bp = bar.querySelector('[data-tab="posts"]');
+          var br = bar.querySelector('[data-tab="resources"]');
+          var bm = bar.querySelector('[data-tab="members"]');
+          if (bp) bp.textContent = "Posts" + (posts.length ? " (" + posts.length + ")" : "");
+          if (br) br.textContent = "Resources" + (resources.length ? " (" + resources.length + ")" : "");
+          if (bm) bm.textContent = "Members" + (members.length ? " (" + members.length + ")" : "");
+        }
+        setTabLabels();
+
+        var allowPostUploads = flags.uploads_posts !== false;
+        var allowResUploads = flags.uploads_resources !== false;
+
+        function launchGroupComposer(mode) {
+          openPostComposerModal({
+            groupId: groupId,
+            groupName: g.name,
+            allowUploads: allowPostUploads,
+            initialMode: mode || "text",
+            onPublished: function () { openGroup(groupId, "posts"); }
+          });
+        }
 
         function showTab(tab) {
-          document.querySelectorAll(".group-tabs button").forEach(function (b) {
+          document.querySelectorAll("#groupTabsBar button").forEach(function (b) {
             b.classList.toggle("active", b.dataset.tab === tab);
           });
           var box = document.getElementById("groupTabContent");
+          if (!box) return;
+
           if (tab === "posts") {
-            var composer = '<div class="card" style="margin-bottom:1rem">' +
-              '<textarea id="gPost" rows="2" placeholder="Share with the group…" style="width:100%;padding:0.75rem;border:1px solid var(--border);border-radius:8px"></textarea>' +
-              '<div style="display:flex;gap:0.5rem;margin-top:0.5rem;flex-wrap:wrap;align-items:center">' +
-              (flags.uploads_posts !== false ? '<label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0">Photo<input type="file" id="gPostImg" accept="image/*" style="display:none"></label>' : "") +
-              '<button type="button" class="btn btn-primary btn-sm" id="gPostBtn">Post</button></div></div>';
-            var feedWrap = document.createElement("div");
-            feedWrap.id = "groupFeedList";
-            box.innerHTML = composer;
-            box.appendChild(feedWrap);
-            if (!posts || !posts.length) {
-              feedWrap.innerHTML = '<div class="empty-state"><p>No posts in this group yet</p></div>';
-            } else {
-              renderFeedPosts(feedWrap, posts, { reactions: {}, bookmarks: {}, canModerate: isAdmin, groupId: groupId });
+            box.innerHTML =
+              '<div class="grp-composer-launch">' +
+              '<div class="grp-launch-top">' +
+              avatarHtml(user.avatar_url, user.fullName || user.email, "sm") +
+              '<button type="button" class="grp-launch-input" id="gOpenComposerText">Share an update, question, video, or link with ' + escapeHtml(g.name || "this group") + '…</button>' +
+              '</div>' +
+              '<div class="grp-launch-tools">' +
+              (allowPostUploads ? '<button type="button" class="pc-tool-btn" id="gOpenPhoto">' + composerIcon("image") + '<span>Photo</span></button>' : '') +
+              (allowPostUploads ? '<button type="button" class="pc-tool-btn" id="gOpenVideo">' + composerIcon("video") + '<span>Video</span></button>' : '') +
+              '<button type="button" class="pc-tool-btn" id="gOpenLink">' + composerIcon("link") + '<span>Link</span></button>' +
+              '<button type="button" class="btn btn-primary btn-sm" id="gOpenComposerBtn" style="margin-left:auto">Create post</button>' +
+              '</div></div>' +
+              '<div class="grp-feed-controls">' +
+              '<div class="group-type-filters" id="gPostTypeFilters" style="margin:0">' +
+              '<button type="button" class="seg-tab active" data-gpt="all">All</button>' +
+              '<button type="button" class="seg-tab" data-gpt="discussion">Discussions</button>' +
+              '<button type="button" class="seg-tab" data-gpt="question">Questions</button>' +
+              '<button type="button" class="seg-tab" data-gpt="resource">Resources</button>' +
+              '<button type="button" class="seg-tab" data-gpt="update">Updates</button></div>' +
+              '<select id="gPostSort" class="pc-vis-select" aria-label="Sort posts"><option value="latest">Latest</option><option value="popular">Most liked</option></select>' +
+              '</div>' +
+              '<div id="groupFeedList" class="feed-list"></div>';
+
+            var gActiveType = "all";
+            var gSortEl = document.getElementById("gPostSort");
+            function paintGroupFeed() {
+              var feedWrap = document.getElementById("groupFeedList");
+              if (!feedWrap) return;
+              var sortBy = gSortEl ? gSortEl.value : "latest";
+              var filtered = (posts || []).filter(function (p) {
+                if (gActiveType === "all") return true;
+                return postTypeMeta(p.post_type).key === gActiveType;
+              }).slice();
+              filtered.sort(function (a, b) {
+                if (sortBy === "popular") return (Number(b.likes_count) || 0) - (Number(a.likes_count) || 0);
+                return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+              });
+              if (!filtered.length) {
+                feedWrap.innerHTML = '<div class="empty-state"><p>' + (posts.length ? "No posts of this type yet." : "No posts in this community yet. Start the conversation!") + '</p>' +
+                  '<button type="button" class="btn btn-primary btn-sm" id="gEmptyPostBtn">Create first post</button></div>';
+                var eb = document.getElementById("gEmptyPostBtn");
+                if (eb) eb.onclick = function () { launchGroupComposer("text"); };
+                return;
+              }
+              renderFeedPosts(feedWrap, filtered, {
+                reactions: reactionMap,
+                bookmarks: bookmarkMap,
+                canModerate: isAdmin,
+                groupId: groupId
+              });
             }
-            var gPostBtnEl = document.getElementById("gPostBtn");
-            if (gPostBtnEl) gPostBtnEl.onclick = async function () {
-              var gText = document.getElementById("gPost").value.trim();
-              var fileEl = document.getElementById("gPostImg");
-              var file = fileEl && fileEl.files && fileEl.files[0];
-              if (!gText && !file) return toast("Write something", "error");
-              try {
-                var imageUrl = null;
-                if (file) imageUrl = await StudeCoDB.uploadPostImage(file);
-                await StudeCoDB.createPost({ content: gText || " ", visibility: "institution", groupId: groupId, imageUrl: imageUrl });
-                toast("Posted", "success");
-                openGroup(groupId);
-              } catch (e) { toast(e.message, "error"); }
-            };
+            paintGroupFeed();
+            document.getElementById("gOpenComposerText").onclick = function () { launchGroupComposer("text"); };
+            document.getElementById("gOpenComposerBtn").onclick = function () { launchGroupComposer("text"); };
+            document.getElementById("gOpenLink").onclick = function () { launchGroupComposer("link"); };
+            var gop = document.getElementById("gOpenPhoto");
+            if (gop) gop.onclick = function () { launchGroupComposer("image"); };
+            var gov = document.getElementById("gOpenVideo");
+            if (gov) gov.onclick = function () { launchGroupComposer("video"); };
+            document.querySelectorAll("#gPostTypeFilters .seg-tab").forEach(function (t) {
+              t.onclick = function () {
+                gActiveType = t.getAttribute("data-gpt") || "all";
+                document.querySelectorAll("#gPostTypeFilters .seg-tab").forEach(function (b) { b.classList.toggle("active", b === t); });
+                paintGroupFeed();
+              };
+            });
+            if (gSortEl) gSortEl.onchange = paintGroupFeed;
 
           } else if (tab === "resources") {
-            box.innerHTML = (isMember ? '<div class="card" style="margin-bottom:1rem"><input id="grTitle" placeholder="Resource title" style="width:100%;padding:0.6rem;margin-bottom:0.5rem;border:1px solid var(--border);border-radius:8px">' +
-              '<input id="grLink" placeholder="Link (optional)" style="width:100%;padding:0.6rem;margin-bottom:0.5rem;border:1px solid var(--border);border-radius:8px">' +
-              '<button type="button" class="btn btn-sm btn-primary" id="grAdd">Add resource</button></div>' : "") +
-              (resources || []).map(function (r) {
-                return '<div class="resource-card" style="margin-bottom:0.5rem"><strong>' + escapeHtml(r.title) + "</strong>" +
-                  (r.file_url ? ' <a href="' + escapeHtml(r.file_url) + '" target="_blank" rel="noopener">Open</a>' : "") +
-                  '<div style="font-size:0.85rem;color:var(--text-muted)">' + escapeHtml(r.description || "") + "</div></div>";
-              }).join("") || '<div class="empty-state"><p>No resources yet</p></div>';
-            document.getElementById("grAdd") && (document.getElementById("grAdd").onclick = async function () {
-              var title = document.getElementById("grTitle").value.trim();
-              if (!title) return toast("Title required", "error");
-              try {
-                await StudeCoDB.createResource({ title: title, description: document.getElementById("grLink").value.trim(), file_url: document.getElementById("grLink").value.trim() || null, groupId: groupId });
-                toast("Resource added", "success");
-                openGroup(groupId);
-              } catch (e) { toast(e.message, "error"); }
+            box.innerHTML =
+              '<div class="card grp-res-head">' +
+              '<div><h3 style="margin:0;font-size:1rem">Shared resources</h3><p class="comm-meta">Upload PDFs, slides, past papers, images, or attach study links for this group.</p></div>' +
+              '<button type="button" class="btn btn-primary btn-sm" id="grToggleForm">' + composerIcon("upload") + ' <span>Add resource</span></button></div>' +
+              '<div id="grForm" class="card friendly-form" style="display:none;margin-bottom:1rem">' +
+              '<div class="form-row"><div class="form-group"><label>Title</label><input id="grTitle" placeholder="e.g. Week 4 lecture slides"></div>' +
+              '<div class="form-group"><label>Subject / topic</label><input id="grSubject" placeholder="e.g. Organic Chemistry"></div></div>' +
+              '<div class="form-row"><div class="form-group"><label>Type</label><select id="grType"><option value="notes">Lecture notes</option><option value="past_paper">Past paper</option><option value="guide">Study guide</option><option value="slides">Slides</option><option value="other">Other</option></select></div>' +
+              '<div class="form-group"><label>External link (optional)</label><input id="grLink" type="url" inputmode="url" placeholder="https://…"></div></div>' +
+              '<div class="form-group"><label>Description</label><textarea id="grDesc" rows="2" placeholder="What does this resource cover?"></textarea></div>' +
+              (allowResUploads ? '<div class="form-group"><label>File (PDF, Office, CSV, TXT, or image — max 20 MB)</label><input type="file" id="grFile" accept=".pdf,image/*,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.rtf"><div id="grFilePrev" class="upload-inline-status" style="display:none"></div></div>' : '') +
+              '<div id="grErr" class="inline-upload-error" role="alert" style="display:none"></div>' +
+              '<div id="grProg" class="upload-progress-wrap" style="display:none"><div class="upload-progress-label">Preparing upload…</div><div class="upload-progress-track"><div class="upload-progress-fill" style="width:0%"></div></div></div>' +
+              '<div style="display:flex;gap:0.5rem"><button type="button" class="btn btn-sm btn-primary" id="grAdd">Publish resource</button><button type="button" class="btn btn-sm btn-outline" id="grCancel">Cancel</button></div></div>' +
+              '<div id="grList" class="resource-grid">' +
+              ((resources || []).length
+                ? resources.map(function (r) { return resourceCardHtml(r, { savedMap: savedResMap }); }).join("")
+                : '<div class="empty-state"><p>No resources shared in this group yet.</p></div>') +
+              '</div>';
+
+            bindResourceCardActions(document.getElementById("grList"), {
+              savedMap: savedResMap,
+              onDeleted: function () { openGroup(groupId, "resources"); }
             });
+            document.getElementById("grToggleForm").onclick = function () {
+              var f = document.getElementById("grForm");
+              f.style.display = f.style.display === "none" ? "block" : "none";
+            };
+            document.getElementById("grCancel").onclick = function () {
+              document.getElementById("grForm").style.display = "none";
+            };
+            var grFileEl = document.getElementById("grFile");
+            var grFilePrev = document.getElementById("grFilePrev");
+            if (grFileEl && grFilePrev) {
+              grFileEl.onchange = function () {
+                var f = grFileEl.files && grFileEl.files[0];
+                if (!f) { grFilePrev.style.display = "none"; return; }
+                grFilePrev.style.display = "block";
+                grFilePrev.textContent = "Selected: " + f.name + " (" + formatFileSizeSafe(f.size) + ")";
+              };
+            }
+            document.getElementById("grAdd").onclick = async function () {
+              var btn = document.getElementById("grAdd");
+              var errEl = document.getElementById("grErr");
+              var progEl = document.getElementById("grProg");
+              var title = document.getElementById("grTitle").value.trim();
+              setInlineError(errEl, "");
+              if (!title) { setInlineError(errEl, "Title is required."); return; }
+              btn.disabled = true; btn.classList.add("is-loading");
+              try {
+                var rawLink = document.getElementById("grLink").value.trim();
+                var fileUrl = rawLink ? normalizeLinkInput(rawLink) : null;
+                var fileType = null, fileSize = null, mime = null;
+                var f = grFileEl && grFileEl.files && grFileEl.files[0];
+                if (f) {
+                  setProgressBar(progEl, 5, "Preparing file upload…");
+                  var up = await StudeCoDB.uploadResourceFile(f, {
+                    onProgress: function (pct) { setProgressBar(progEl, pct, "Uploading resource… " + pct + "%"); }
+                  });
+                  fileUrl = up.url; fileType = up.mime; fileSize = up.size; mime = up.mime;
+                }
+                setProgressBar(progEl, 100, "Publishing resource…");
+                await StudeCoDB.createResource({
+                  title: title,
+                  subject: document.getElementById("grSubject").value.trim(),
+                  description: document.getElementById("grDesc").value.trim(),
+                  resource_type: document.getElementById("grType").value,
+                  file_url: fileUrl,
+                  file_type: fileType,
+                  mime_type: mime,
+                  file_size: fileSize,
+                  visibility: "institution",
+                  groupId: groupId
+                });
+                toast("Resource added", "success");
+                openGroup(groupId, "resources");
+              } catch (e) {
+                setProgressBar(progEl, null);
+                setInlineError(errEl, (e && e.message) || "Could not add resource.");
+              } finally {
+                btn.disabled = false; btn.classList.remove("is-loading");
+              }
+            };
+
           } else if (tab === "polls") {
             box.innerHTML = '<div class="empty-state">Loading polls…</div>';
             (async function () {
               try {
                 var polls = await StudeCoDB.getGroupPolls(groupId);
-                var html = '<div class="card friendly-form" style="margin-bottom:1rem">' +
-                  '<h3 style="margin:0 0 0.75rem;font-size:1rem">Create a poll</h3>' +
-                  '<div class="form-group"><label>Question</label><input id="pollQ" placeholder="e.g. Best time for study session?"></div>' +
-                  '<div class="form-group"><label>Options (one per line, min 2)</label><textarea id="pollOpts" rows="3" placeholder="Option A\nOption B\nOption C"></textarea></div>' +
-                  '<button type="button" class="btn btn-primary btn-sm" id="pollCreate">Create poll</button></div>' +
-                  '<div id="pollList"></div>';
-                box.innerHTML = html;
+                box.innerHTML =
+                  '<div class="card grp-res-head">' +
+                  '<div><h3 style="margin:0;font-size:1rem">Group polls</h3><p class="comm-meta">Vote on study schedules, revision topics, and group decisions.</p></div>' +
+                  '<button type="button" class="btn btn-primary btn-sm" id="pollToggleForm">' + composerIcon("plus") + ' <span>New poll</span></button></div>' +
+                  '<div id="pollForm" class="card friendly-form" style="display:none;margin-bottom:1rem">' +
+                  '<div class="form-group"><label>Question</label><input id="pollQ" placeholder="e.g. Best time for our revision session?"></div>' +
+                  '<div class="form-group"><label>Options (one per line, min 2)</label><textarea id="pollOpts" rows="3" placeholder="Tuesday 14:00\nWednesday 16:00\nFriday 10:00"></textarea></div>' +
+                  '<div id="pollErr" class="inline-upload-error" role="alert" style="display:none"></div>' +
+                  '<div style="display:flex;gap:0.5rem"><button type="button" class="btn btn-primary btn-sm" id="pollCreate">Create poll</button><button type="button" class="btn btn-outline btn-sm" id="pollCancel">Cancel</button></div></div>' +
+                  '<div id="pollList" class="poll-list"></div>';
+                document.getElementById("pollToggleForm").onclick = function () {
+                  var pf = document.getElementById("pollForm");
+                  pf.style.display = pf.style.display === "none" ? "block" : "none";
+                };
+                document.getElementById("pollCancel").onclick = function () {
+                  document.getElementById("pollForm").style.display = "none";
+                };
                 function renderPollCards(list) {
                   var el = document.getElementById("pollList");
+                  if (!el) return;
                   if (!list.length) {
-                    el.innerHTML = '<div class="empty-state"><p>No polls yet. Create the first one!</p></div>';
+                    el.innerHTML = '<div class="empty-state"><p>No polls yet. Create the first one to gather feedback.</p></div>';
                     return;
                   }
                   el.innerHTML = list.map(function (p) {
@@ -2138,14 +3424,16 @@
                       var cnt = (p.voteCounts && p.voteCounts[i]) || 0;
                       var pct = total ? Math.round((cnt / total) * 100) : 0;
                       var voted = p.myVote === i;
-                      return '<button type="button" class="poll-option' + (voted ? " voted" : "") + '" data-pid="' + p.id + '" data-idx="' + i + '">' +
-                        '<span class="poll-option-label">' + escapeHtml(o) + (voted ? " ✓" : "") + "</span>" +
-                        '<span class="poll-option-bar"><i style="width:' + pct + '%"></i></span>' +
-                        '<span class="poll-option-pct">' + pct + "% · " + cnt + "</span></button>";
+                      return '<button type="button" class="poll-option' + (voted ? " voted" : "") + '" data-pid="' + escapeHtml(p.id) + '" data-idx="' + i + '">' +
+                        '<div class="poll-option-row"><span class="poll-option-label">' + escapeHtml(o) + (voted ? " · Your vote" : "") + '</span>' +
+                        '<span class="poll-option-pct tabular-nums">' + pct + '% (' + cnt + ')</span></div>' +
+                        '<span class="poll-option-bar"><i style="width:' + pct + '%"></i></span></button>';
                     }).join("");
-                    return '<div class="card poll-card" style="margin-bottom:0.75rem"><strong>' + escapeHtml(p.question) + "</strong>" +
-                      '<div style="font-size:0.8rem;color:var(--text-muted);margin:0.35rem 0">' + total + " vote" + (total === 1 ? "" : "s") +
-                      (p.creator && p.creator.full_name ? " · by " + escapeHtml(p.creator.full_name) : "") + "</div>" + optsHtml + "</div>";
+                    return '<article class="card poll-card">' +
+                      '<div class="poll-kicker tabular-nums">' + total + ' vote' + (total === 1 ? "" : "s") +
+                      (p.creator && p.creator.full_name ? " · Asked by " + escapeHtml(p.creator.full_name) : "") +
+                      (p.is_closed ? " · Closed" : "") + '</div>' +
+                      '<h3 class="poll-question">' + escapeHtml(p.question) + '</h3>' + optsHtml + '</article>';
                   }).join("");
                   el.querySelectorAll(".poll-option").forEach(function (btn) {
                     btn.onclick = async function () {
@@ -2161,21 +3449,25 @@
                 document.getElementById("pollCreate").onclick = async function () {
                   var q = document.getElementById("pollQ").value.trim();
                   var opts = document.getElementById("pollOpts").value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean);
+                  var pe = document.getElementById("pollErr");
+                  setInlineError(pe, "");
+                  if (!q || opts.length < 2) { setInlineError(pe, "Enter a question and at least 2 options."); return; }
                   try {
                     await StudeCoDB.createGroupPoll(groupId, q, opts);
                     toast("Poll created", "success");
                     showTab("polls");
-                  } catch (e) { toast(e.message, "error"); }
+                  } catch (e) { setInlineError(pe, e.message || "Could not create poll."); }
                 };
               } catch (e) {
-                box.innerHTML = '<div class="empty-state"><p>Could not load polls. Apply schema-v13 if tables are missing.</p></div>';
+                box.innerHTML = '<div class="empty-state"><p>Could not load polls right now.</p></div>';
               }
             })();
+
           } else if (tab === "invite") {
-            box.innerHTML = '<div class="card"><h3 style="margin:0 0 0.5rem">Invite friends</h3>' +
-              '<p style="color:var(--text-muted);font-size:0.9rem;margin:0 0 1rem">Add friends from your list to this group.</p>' +
-              '<div id="inviteFriendsList"><div class="empty-state">Loading friends…</div></div>' +
-              '<button type="button" class="btn btn-primary btn-sm" id="btnSendInvites" style="margin-top:0.75rem" disabled>Send invitations</button></div>';
+            box.innerHTML = '<div class="card"><h3 style="margin:0 0 0.35rem">Invite connections</h3>' +
+              '<p class="comm-meta" style="margin:0 0 1rem">Select friends who are not yet in this community.</p>' +
+              '<div id="inviteFriendsList"><div class="empty-state">Loading connections…</div></div>' +
+              '<button type="button" class="btn btn-primary btn-sm" id="btnSendInvites" style="margin-top:0.85rem" disabled>Send invitations</button></div>';
             (async function () {
               try {
                 var friends = await StudeCoDB.getFriends();
@@ -2187,7 +3479,7 @@
                   return id && !memberIds[id];
                 });
                 if (!candidates.length) {
-                  list.innerHTML = '<p style="color:var(--text-muted);font-size:0.9rem">No friends available to invite (or they are already members).</p>';
+                  list.innerHTML = '<p class="comm-meta">All of your connections are already members, or you have no connections to invite yet.</p>';
                   return;
                 }
                 list.innerHTML = candidates.map(function (f) {
@@ -2197,13 +3489,13 @@
                   return '<label class="invite-friend-row">' +
                     '<input type="checkbox" class="invite-check" value="' + escapeHtml(id) + '">' +
                     avatarHtml(person.avatar_url, name, "sm") +
-                    "<span>" + escapeHtml(name) + "</span></label>";
+                    '<span>' + escapeHtml(name) + '</span></label>';
                 }).join("");
                 var sendBtn = document.getElementById("btnSendInvites");
                 sendBtn.disabled = false;
                 sendBtn.onclick = async function () {
                   var ids = Array.prototype.map.call(list.querySelectorAll(".invite-check:checked"), function (c) { return c.value; });
-                  if (!ids.length) return toast("Select at least one friend", "error");
+                  if (!ids.length) return toast("Select at least one person", "error");
                   try {
                     await StudeCoDB.inviteFriendsToGroup(groupId, ids);
                     toast("Invitations sent", "success");
@@ -2211,72 +3503,125 @@
                   } catch (e) { toast(e.message, "error"); }
                 };
               } catch (e) {
-                document.getElementById("inviteFriendsList").innerHTML = '<p style="color:var(--text-muted)">Could not load friends.</p>';
+                var il = document.getElementById("inviteFriendsList");
+                if (il) il.innerHTML = '<p class="comm-meta">Could not load connections.</p>';
               }
             })();
+
           } else if (tab === "members") {
-            box.innerHTML = members.map(function (m) {
-              var uid = m.user?.id || "";
-              return '<div style="display:flex;align-items:center;gap:0.75rem;padding:0.6rem 0;border-bottom:1px solid var(--border)">' +
-                '<div style="cursor:pointer" onclick="viewProfile(\'' + uid + '\')">' + avatarHtml(m.user?.avatar_url, m.user?.full_name) + "</div>" +
-                "<div style=\"flex:1;cursor:pointer\" onclick=\"viewProfile('" + uid + "')\"><strong>" + escapeHtml(m.user?.full_name || "Student") +
-                '</strong> <span class="badge badge-free">' + escapeHtml(m.role || "member") + "</span>" +
-                '<div style="font-size:0.8rem;color:var(--text-muted)">' + escapeHtml(m.user?.programme || "") + "</div></div>" +
-                (isAdmin && uid && uid !== user.id ? '<div class="member-actions"><button type="button" class="btn btn-sm btn-outline" onclick="setMemberRoleAct(\'' + groupId + '\',\'' + uid + '\',\'moderator\')">Make mod</button> <button type="button" class="btn btn-sm btn-outline" onclick="removeMemberAct(\'' + groupId + '\',\'' + uid + '\')">Remove</button></div>' : "") +
-                "</div>";
-            }).join("") || '<div class="empty-state"><p>No members</p></div>';
+            box.innerHTML =
+              '<div class="comm-toolbar" style="margin-bottom:0.85rem">' +
+              '<div class="comm-search-wrap">' + composerIcon("search") +
+              '<input id="memberSearch" type="search" placeholder="Search members by name or programme…" autocomplete="off"></div></div>' +
+              '<div id="membersListWrap"></div>';
+            function renderMemberRows(q) {
+              var wrap = document.getElementById("membersListWrap");
+              if (!wrap) return;
+              var needle = (q || "").trim().toLowerCase();
+              var filtered = members.filter(function (m) {
+                if (!needle) return true;
+                var u = m.user || {};
+                return ((u.full_name || "") + " " + (u.programme || "") + " " + (m.role || "")).toLowerCase().indexOf(needle) >= 0;
+              });
+              if (!filtered.length) {
+                wrap.innerHTML = '<div class="empty-state"><p>No members match your search.</p></div>';
+                return;
+              }
+              var staff = filtered.filter(function (m) { return m.role === "admin" || m.role === "moderator"; });
+              var regular = filtered.filter(function (m) { return m.role !== "admin" && m.role !== "moderator"; });
+              function rowHtml(m) {
+                var u = m.user || {};
+                var uid = u.id || "";
+                var roleLabel = m.role === "admin" ? "Admin" : (m.role === "moderator" ? "Moderator" : "Member");
+                var sub = [u.programme, u.institution ? instLabel(u.institution) : "", roleLabel].filter(Boolean).join(" · ");
+                var canManage = isAdmin && uid && uid !== user.id && membership.role === "admin";
+                return '<div class="member-row">' +
+                  '<div class="member-row-main" onclick="viewProfile(\'' + escapeHtml(uid) + '\')">' +
+                  avatarHtml(u.avatar_url, u.full_name) +
+                  '<div style="min-width:0;flex:1"><div class="member-name">' + escapeHtml(u.full_name || "Student") + verifiedBadgeHtml(u) + '</div>' +
+                  '<div class="comm-meta">' + escapeHtml(sub) + '</div></div></div>' +
+                  (canManage
+                    ? '<div class="member-actions">' +
+                      (m.role === "moderator"
+                        ? '<button type="button" class="btn btn-sm btn-outline" onclick="setMemberRoleAct(\'' + escapeHtml(groupId) + '\',\'' + escapeHtml(uid) + '\',\'member\')">Remove mod</button>'
+                        : (m.role !== "admin" ? '<button type="button" class="btn btn-sm btn-outline" onclick="setMemberRoleAct(\'' + escapeHtml(groupId) + '\',\'' + escapeHtml(uid) + '\',\'moderator\')">Make mod</button>' : "")) +
+                      '<button type="button" class="btn btn-sm btn-outline" onclick="removeMemberAct(\'' + escapeHtml(groupId) + '\',\'' + escapeHtml(uid) + '\')">Remove</button></div>'
+                    : '') +
+                  '</div>';
+              }
+              var out = "";
+              if (staff.length) out += '<div class="card member-group-card"><h4 class="member-group-title">Admins &amp; moderators (' + staff.length + ')</h4>' + staff.map(rowHtml).join("") + '</div>';
+              if (regular.length) out += '<div class="card member-group-card"><h4 class="member-group-title">Members (' + regular.length + ')</h4>' + regular.map(rowHtml).join("") + '</div>';
+              wrap.innerHTML = out;
+            }
+            renderMemberRows("");
+            document.getElementById("memberSearch").oninput = function () { renderMemberRows(this.value); };
+
           } else if (tab === "requests") {
-            box.innerHTML = requests.length ? requests.map(function (r) {
-              return '<div style="display:flex;align-items:center;gap:0.75rem;padding:0.75rem 0;border-bottom:1px solid var(--border)">' +
-                avatarHtml(r.user?.avatar_url, r.user?.full_name) +
-                "<div style=\"flex:1\"><strong>" + escapeHtml(r.user?.full_name || "") + "</strong></div>" +
-                '<button type="button" class="btn btn-sm btn-primary" onclick="approveReq(\'' + r.id + "','" + groupId + "','" + r.user.id + "',true)\">Approve</button>" +
-                '<button type="button" class="btn btn-sm btn-outline" onclick="approveReq(\'' + r.id + "','" + groupId + "','" + r.user.id + "',false)\">Reject</button></div>";
-            }).join("") : '<div class="empty-state"><p>No pending requests</p></div>';
+            box.innerHTML = requests.length ? ('<div class="card member-group-card">' + requests.map(function (r) {
+              return '<div class="member-row">' +
+                '<div class="member-row-main">' + avatarHtml(r.user && r.user.avatar_url, r.user && r.user.full_name) +
+                '<div><strong>' + escapeHtml((r.user && r.user.full_name) || "Student") + '</strong>' +
+                '<div class="comm-meta">' + escapeHtml((r.user && r.user.programme) || "Requested to join") + '</div></div></div>' +
+                '<div class="member-actions">' +
+                '<button type="button" class="btn btn-sm btn-primary" onclick="approveReq(\'' + escapeHtml(r.id) + '\',\'' + escapeHtml(groupId) + '\',\'' + escapeHtml(r.user.id) + '\',true)">Approve</button>' +
+                '<button type="button" class="btn btn-sm btn-outline" onclick="approveReq(\'' + escapeHtml(r.id) + '\',\'' + escapeHtml(groupId) + '\',\'' + escapeHtml(r.user.id) + '\',false)">Reject</button></div></div>';
+            }).join("") + '</div>') : '<div class="empty-state"><p>No pending join requests.</p></div>';
+
           } else if (tab === "settings" && isAdmin) {
-            box.innerHTML = '<div class="card friendly-form"><h3 style="margin-bottom:0.75rem">Group settings</h3>' +
-              '<div class="form-group"><label>Group photo (circular)</label>' +
-              '<div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:0.5rem">' +
-              (g.avatar_url ? '<img src="' + escapeHtml(g.avatar_url) + '" class="group-avatar-circle" alt="">' : '<div class="group-avatar-circle" style="display:flex;align-items:center;justify-content:center;background:var(--primary-light);color:var(--primary);font-weight:700">' + escapeHtml((g.name || "G").charAt(0)) + "</div>") +
-              '<label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0">Upload photo<input type="file" id="gsAvatar" accept="image/*" style="display:none"></label></div></div>' +
+            box.innerHTML = '<div class="card friendly-form"><h3 style="margin-bottom:0.75rem">Community settings</h3>' +
+              '<div class="form-group"><label>Community photo</label>' +
+              '<div style="display:flex;align-items:center;gap:0.75rem;margin-bottom:0.35rem">' +
+              groupMonogramHtml(g, "group-avatar-circle") +
+              '<label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0">Upload photo<input type="file" id="gsAvatar" accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/*" style="display:none"></label></div>' +
+              '<div id="gsAvatarStatus" class="upload-inline-status" style="display:none"></div></div>' +
               '<div class="form-group"><label>Name</label><input id="gsName" value="' + escapeHtml(g.name || "") + '"></div>' +
-              '<div class="form-group"><label>Description</label><textarea id="gsDesc" rows="2">' + escapeHtml(g.description || "") + "</textarea></div>" +
-              '<div class="form-group"><label>Rules</label><textarea id="gsRules" rows="2">' + escapeHtml(g.rules || "") + "</textarea></div>" +
-              '<label style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.75rem"><input type="checkbox" id="gsApproval" ' + (g.requires_approval ? "checked" : "") + "> Require approval to join</label>" +
-              '<label style="display:flex;align-items:center;gap:0.5rem;margin-bottom:1rem"><input type="checkbox" id="gsPrivate" ' + (g.is_private ? "checked" : "") + "> Private community</label>" +
+              '<div class="form-group"><label>Description</label><textarea id="gsDesc" rows="3">' + escapeHtml(g.description || "") + '</textarea></div>' +
+              '<div class="form-group"><label>Community rules</label><textarea id="gsRules" rows="3">' + escapeHtml(g.rules || "") + '</textarea></div>' +
+              '<label style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.65rem"><input type="checkbox" id="gsApproval" ' + (g.requires_approval ? "checked" : "") + '> Require approval to join</label>' +
+              '<label style="display:flex;align-items:center;gap:0.5rem;margin-bottom:1rem"><input type="checkbox" id="gsPrivate" ' + (g.is_private ? "checked" : "") + '> Private community</label>' +
               '<button type="button" class="btn btn-primary btn-sm" id="gsSave">Save settings</button></div>';
             document.getElementById("gsAvatar").onchange = async function () {
-              var file = this.files && this.files[0];
+              var inputEl = this;
+              var file = inputEl.files && inputEl.files[0];
               if (!file) return;
+              var st = document.getElementById("gsAvatarStatus");
               try {
-                await StudeCoDB.uploadGroupAvatar(groupId, file);
+                if (st) { st.style.display = "block"; st.className = "upload-inline-status"; st.textContent = "Uploading group photo…"; }
+                await StudeCoDB.uploadGroupAvatar(groupId, file, {
+                  onProgress: function (pct) { if (st) st.textContent = "Uploading group photo… " + pct + "%"; }
+                });
                 toast("Group photo updated", "success");
-                openGroup(groupId);
-              } catch (e) { toast(e.message, "error"); }
+                openGroup(groupId, "settings");
+              } catch (e) {
+                var msg = (e && e.message) || "Group photo upload failed.";
+                if (st) { st.style.display = "block"; st.className = "upload-inline-status is-err"; st.textContent = msg; }
+                toast(msg, "error");
+              } finally {
+                inputEl.value = "";
+              }
             };
             document.getElementById("gsSave").onclick = async function () {
               try {
-                var c = StudeCoAuth.getClient();
-                var { error } = await c.from("groups").update({
+                await StudeCoDB.updateGroupInfo(groupId, {
                   name: document.getElementById("gsName").value.trim(),
                   description: document.getElementById("gsDesc").value.trim(),
                   rules: document.getElementById("gsRules").value.trim(),
                   requires_approval: document.getElementById("gsApproval").checked,
                   is_private: document.getElementById("gsPrivate").checked
-                }).eq("id", groupId);
-                if (error) throw error;
+                });
                 toast("Settings saved", "success");
-                openGroup(groupId);
+                openGroup(groupId, "settings");
               } catch (e) { toast(e.message, "error"); }
             };
           }
         }
-        document.querySelectorAll(".group-tabs button").forEach(function (b) {
+        document.querySelectorAll("#groupTabsBar button").forEach(function (b) {
           b.onclick = function () { showTab(b.dataset.tab); };
         });
-        showTab("posts");
+        showTab(initialTab || "posts");
       } catch (e) {
-        contentArea.innerHTML = '<div class="card"><p>Failed to load group</p><button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'communities\')">Back</button></div>';
+        contentArea.innerHTML = '<div class="card"><p>Failed to load community.</p><button class="btn btn-outline btn-sm" type="button" onclick="navigate(\'communities\')">Back</button></div>';
       }
     };
 
@@ -2286,18 +3631,18 @@
     };
     window.removeMemberAct = async function (gid, uid) {
       if (!confirm("Remove this member?")) return;
-      try { await StudeCoDB.removeMember(gid, uid); toast("Member removed", "success"); openGroup(gid); }
+      try { await StudeCoDB.removeMember(gid, uid); toast("Member removed", "success"); openGroup(gid, "members"); }
       catch (e) { toast(e.message, "error"); }
     };
     window.setMemberRoleAct = async function (gid, uid, role) {
       try {
         await StudeCoDB.setMemberRole(gid, uid, role);
         toast(role === "moderator" ? "Promoted to moderator" : role === "admin" ? "Promoted to admin" : "Role updated", "success");
-        openGroup(gid);
+        openGroup(gid, "members");
       } catch (e) { toast(e.message, "error"); }
     };
     window.approveReq = async function (rid, gid, uid, ok) {
-      try { await StudeCoDB.approveJoinRequest(rid, gid, uid, ok); toast(ok ? "Approved" : "Rejected", "success"); openGroup(gid); }
+      try { await StudeCoDB.approveJoinRequest(rid, gid, uid, ok); toast(ok ? "Approved" : "Rejected", "success"); openGroup(gid, "requests"); }
       catch (e) { toast(e.message, "error"); }
     };
 
@@ -2376,7 +3721,7 @@
           if (!m) return;
           var el = document.querySelector('#chatMessages [data-mid="' + m.id + '"] .msg-text');
           if (el) {
-            el.innerHTML = escapeHtml(m.content || "") + (m.edited_at ? ' <span class="msg-edited">(edited)</span>' : "");
+            el.innerHTML = formatPostContent(m.content || "") + (m.edited_at ? ' <span class="msg-edited">(edited)</span>' : "");
           }
           if (m.is_deleted) {
             var row = document.querySelector('#chatMessages [data-mid="' + m.id + '"]');
@@ -2413,10 +3758,15 @@
       var mine = m.sender_id === user.id;
       var att = "";
       if (m.attachment_url) {
-        if (m.attachment_type === "image") {
-          att = '<div class="msg-att"><img src="' + escapeHtml(m.attachment_url) + '" alt="" loading="lazy"></div>';
-        } else {
-          att = '<div class="msg-att"><a href="' + escapeHtml(m.attachment_url) + '" target="_blank" rel="noopener">Attachment</a></div>';
+        var attUrl = safeUrl(m.attachment_url, "");
+        if (attUrl && attUrl !== "#") {
+          if (m.attachment_type === "video" || isVideoMediaUrl(attUrl)) {
+            att = '<div class="msg-att"><video src="' + escapeHtml(attUrl) + '" controls playsinline preload="metadata" style="max-width:260px;max-height:240px;border-radius:10px;display:block"></video></div>';
+          } else if (m.attachment_type === "image") {
+            att = '<div class="msg-att"><button type="button" class="feed-image-btn msg-att-img-btn" data-src="' + escapeHtml(attUrl) + '"><img src="' + escapeHtml(attUrl) + '" alt="Attachment" loading="lazy"></button></div>';
+          } else {
+            att = '<div class="msg-att"><a class="post-link" href="' + escapeHtml(attUrl) + '" target="_blank" rel="noopener noreferrer">Open attachment</a></div>';
+          }
         }
       }
       var row = document.createElement("div");
@@ -2426,10 +3776,12 @@
         (!mine ? '<div class="msg-row-avatar">' + avatarHtml(m.sender && m.sender.avatar_url, m.sender && m.sender.full_name, "sm") + "</div>" : "") +
         '<div class="msg-bubble">' +
         (!mine ? '<div class="msg-sender">' + escapeHtml((m.sender && m.sender.full_name) || "") + "</div>" : "") +
-        '<div class="msg-text">' + escapeHtml(m.content || "") +
+        '<div class="msg-text">' + formatPostContent(m.content || "") +
         (m.edited_at ? ' <span class="msg-edited">(edited)</span>' : "") + "</div>" +
         att +
         '<div class="msg-time">' + timeAgo(m.created_at) + "</div></div>";
+      var imgBtn = row.querySelector(".msg-att-img-btn");
+      if (imgBtn) imgBtn.onclick = function () { openMediaLightbox(imgBtn.getAttribute("data-src"), false); };
       box.appendChild(row);
     }
     async function renderMessages() {
@@ -2446,14 +3798,31 @@
         '<section class="msg-main">' +
         '<header id="chatHeader" class="msg-header"><div class="msg-header-empty">Select a conversation to start chatting</div></header>' +
         '<div id="typingIndicator" class="msg-typing" hidden></div>' +
-        '<div id="chatMessages" class="msg-thread"><div class="msg-empty-hero"><div class="msg-empty-icon">💬</div><h3>Your messages</h3><p>Pick a chat on the left, or message someone from their profile.</p></div></div>' +
+        '<div id="chatMessages" class="msg-thread"><div class="msg-empty-hero"><h3>Your messages</h3><p>Pick a chat on the left, or message someone from their profile.</p></div></div>' +
+        '<div id="msgAttachmentPreview" class="msg-att-preview" style="display:none"></div>' +
         '<div id="chatInputBar" class="msg-composer" hidden>' +
-        '<label class="msg-attach" title="Attach file"><input type="file" id="msgFile" accept="image/*,.pdf,.doc,.docx,.txt"><span>+</span></label>' +
+        '<label class="msg-attach" title="Attach photo, video, PDF, or document"><input type="file" id="msgFile" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.rtf"><span>+</span></label>' +
         '<input id="msgInput" type="text" placeholder="Write a message…" autocomplete="off">' +
         '<button class="btn btn-primary msg-send" id="sendMsg" type="button">Send</button></div>' +
         '</section></div>';
       loadConversations();
       applyUploadFlagsIn(contentArea);
+      var msgFileEl = document.getElementById("msgFile");
+      var msgAttPrev = document.getElementById("msgAttachmentPreview");
+      if (msgFileEl && msgAttPrev) {
+        msgFileEl.onchange = function () {
+          var f = msgFileEl.files && msgFileEl.files[0];
+          if (!f) { msgAttPrev.style.display = "none"; msgAttPrev.innerHTML = ""; return; }
+          msgAttPrev.style.display = "flex";
+          msgAttPrev.innerHTML = '<span class="msg-att-chip">' + escapeHtml(f.name) + ' · ' + formatFileSizeSafe(f.size) + '</span>' +
+            '<button type="button" class="btn btn-sm btn-outline" id="clearMsgFile">Remove</button>';
+          document.getElementById("clearMsgFile").onclick = function () {
+            msgFileEl.value = "";
+            msgAttPrev.style.display = "none";
+            msgAttPrev.innerHTML = "";
+          };
+        };
+      }
       document.getElementById("sendMsg").onclick = sendCurrentMessage;
       var msgInput = document.getElementById("msgInput");
       if (msgInput) {
@@ -2666,20 +4035,30 @@ if (blocked) {
       if (!text && !file) return;
       if (input) input.value = "";
       if (btn) { btn.disabled = true; }
-      // Optimistic bubble
+      // Optimistic bubble (also shown for attachment-only uploads!)
       var box = document.getElementById("chatMessages");
-      if (box && text) {
+      var msgAttPrev = document.getElementById("msgAttachmentPreview");
+      var tempTimeEl = null;
+      if (box && (text || file)) {
         var temp = document.createElement("div");
         temp.className = "msg-row mine";
-        temp.innerHTML = '<div class="msg-bubble"><div class="msg-text">' + escapeHtml(text) + '</div><div class="msg-time">Sending…</div></div>';
+        temp.innerHTML = '<div class="msg-bubble"><div class="msg-text">' +
+          (text ? formatPostContent(text) : escapeHtml("Sending attachment: " + (file && file.name || ""))) +
+          '</div><div class="msg-time">Sending…</div></div>';
+        tempTimeEl = temp.querySelector(".msg-time");
         box.appendChild(temp);
         box.scrollTop = box.scrollHeight;
       }
       try {
         var attachment = null;
         if (file) {
-          attachment = await StudeCoDB.uploadMessageAttachment(file);
+          attachment = await StudeCoDB.uploadMessageAttachment(file, {
+            onProgress: function (pct) {
+              if (tempTimeEl) tempTimeEl.textContent = "Uploading… " + pct + "%";
+            }
+          });
           fileInput.value = "";
+          if (msgAttPrev) { msgAttPrev.style.display = "none"; msgAttPrev.innerHTML = ""; }
         }
         var sent = await StudeCoDB.sendMessage(activeConv, text, attachment);
         // Do NOT full-reload conversation (that caused flashing). Realtime INSERT appends the bubble.
@@ -2687,8 +4066,7 @@ if (blocked) {
         if (box && sent && sent.id) {
           box.querySelectorAll(".msg-row.mine").forEach(function (row) {
             if (!row.getAttribute("data-mid")) {
-              var t = row.querySelector(".msg-time");
-              if (t && t.textContent === "Sending…") row.remove();
+              row.remove();
             }
           });
           if (!box.querySelector('[data-mid="' + sent.id + '"]')) {
@@ -2768,6 +4146,10 @@ if (blocked) {
       var timerMode = "focus";
       var timerSeconds = 25 * 60;
       var timerRunning = false;
+      var savedMap = {};
+      var allResources = [];
+      var activeRType = "all";
+      var activeDeck = "all";
 
       function loadFlashcards() {
         try {
@@ -2778,9 +4160,22 @@ if (blocked) {
       function saveFlashcards(arr) {
         try { localStorage.setItem(cardsKey, JSON.stringify(arr)); } catch (e) {}
       }
+      function countWords(text) {
+        var s = String(text || "").trim();
+        return s ? s.split(/\s+/).length : 0;
+      }
 
       contentArea.innerHTML =
-        '<div class="page-hero-card"><h2>Study Hub</h2><p>Resources, flashcards, focus timer and revision notes in one workspace.</p></div>' +
+        '<div class="hub-hero">' +
+        '<div class="hub-hero-copy"><h2>Study Hub</h2>' +
+        '<p>Lecture notes, past papers, slide decks, flashcards, focus timer, and revision notes in one workspace.</p></div>' +
+        '<button class="btn btn-primary btn-sm" id="btnNewResource" type="button">' + composerIcon("upload") + ' <span>Upload resource</span></button></div>' +
+        '<div class="hub-stats-strip" id="studyStats">' +
+        '<button type="button" class="hub-stat" data-sjump="resources"><strong id="stStatRes">—</strong><span>Resources</span></button>' +
+        '<button type="button" class="hub-stat" data-sjump="saved"><strong id="stStatSaved">—</strong><span>Saved</span></button>' +
+        '<button type="button" class="hub-stat" data-sjump="flashcards"><strong id="stStatFc">0</strong><span>Flashcards</span></button>' +
+        '<button type="button" class="hub-stat" data-sjump="notes"><strong id="stStatNotes">0</strong><span>Note words</span></button>' +
+        '</div>' +
         '<div class="segmented-tabs" id="studyTabs" role="tablist">' +
         '<button type="button" class="seg-tab active" data-stab="resources">Resources</button>' +
         '<button type="button" class="seg-tab" data-stab="flashcards">Flashcards</button>' +
@@ -2788,30 +4183,22 @@ if (blocked) {
         '<button type="button" class="seg-tab" data-stab="notes">Quick notes</button>' +
         '</div>' +
         '<div id="studyTabResources">' +
-        '<div class="card" style="margin-bottom:1.25rem"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">' +
-        "<div><h2 style=\"font-size:1.1rem;margin:0\">Browse resources</h2></div>" +
-        '<button class="btn btn-primary btn-sm" id="btnNewResource" type="button">+ Add resource</button></div>' +
-        '<div class="group-search-bar" style="margin-top:1rem">' +
-        '<input id="rSearch" placeholder="Search by title or description…">' +
-        '<input id="rFilterSubject" placeholder="Subject" style="max-width:160px">' +
-        '<button class="btn btn-outline btn-sm" type="button" id="rSearchBtn">Filter</button></div>' +
-        '<div id="resourceForm" class="friendly-form" style="display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)">' +
-        '<div class="form-row"><div class="form-group"><label>Title</label><input id="rTitle" placeholder="e.g. Anatomy revision notes"></div>' +
-        '<div class="form-group"><label>Subject</label><input id="rSubject" placeholder="e.g. Anatomy"></div></div>' +
-        '<div class="form-row"><div class="form-group"><label>Type</label><select id="rType"><option value="notes">Lecture notes</option><option value="past_paper">Past paper</option><option value="guide">Study guide</option><option value="slides">Slides</option><option value="other">Other</option></select></div>' +
-        '<div class="form-group"><label>Visibility</label><select id="rVis"><option value="institution">Institution</option><option value="public">Public</option><option value="programme">Programme only</option></select></div></div>' +
-        '<div class="form-group"><label>Description</label><textarea id="rDesc" rows="3" placeholder="What does this resource cover?"></textarea></div>' +
-        '<div class="form-group"><label>Link (optional)</label><input id="rLink" placeholder="https://…"></div>' +
-        '<div class="form-group"><label>File (PDF/image/doc, max 15MB)</label><input type="file" id="rFile" accept=".pdf,image/*,.doc,.docx,.ppt,.pptx,.txt"></div>' +
-        '<button class="btn btn-primary btn-sm" type="button" id="submitResource">Publish resource</button> <button class="btn btn-outline btn-sm" type="button" id="cancelResource">Cancel</button></div></div>' +
-        '<div class="group-type-filters" id="resourceTypeFilters" style="margin-bottom:0.9rem">' +
-        '<button type="button" class="chip active" data-rtype="all">All</button>' +
-        '<button type="button" class="chip" data-rtype="notes">Notes</button>' +
-        '<button type="button" class="chip" data-rtype="past_paper">Past papers</button>' +
-        '<button type="button" class="chip" data-rtype="guide">Guides</button>' +
-        '<button type="button" class="chip" data-rtype="slides">Slides</button>' +
-        '<button type="button" class="chip" data-rtype="other">Other</button></div>' +
-        '<div id="resourcesList" class="resource-grid"><div class="empty-state">Loading…</div></div>' +
+        '<div class="comm-toolbar" style="margin-bottom:0.65rem">' +
+        '<div class="comm-search-wrap">' + composerIcon("search") +
+        '<input id="rSearch" type="search" placeholder="Search notes, past papers, slides, or keywords…" autocomplete="off"></div>' +
+        '<input id="rFilterSubject" class="comm-inline-input" placeholder="Subject" autocomplete="off">' +
+        '<select id="rSort" class="pc-vis-select" aria-label="Sort resources">' +
+        '<option value="newest">Newest</option><option value="title">Title A–Z</option><option value="largest">Largest file</option></select>' +
+        '</div>' +
+        '<div class="group-type-filters" id="resourceTypeFilters" role="tablist">' +
+        '<button type="button" class="seg-tab active" data-rtype="all">All</button>' +
+        '<button type="button" class="seg-tab" data-rtype="notes">Notes</button>' +
+        '<button type="button" class="seg-tab" data-rtype="past_paper">Past papers</button>' +
+        '<button type="button" class="seg-tab" data-rtype="guide">Guides</button>' +
+        '<button type="button" class="seg-tab" data-rtype="slides">Slides</button>' +
+        '<button type="button" class="seg-tab" data-rtype="other">Other</button>' +
+        '<button type="button" class="seg-tab" data-rtype="saved">Saved</button></div>' +
+        '<div id="resourcesList" class="resource-grid"><div class="empty-state">Loading resources…</div></div>' +
         '</div>' +
         '<div id="studyTabFlashcards" style="display:none">' +
         '<div class="card" style="margin-bottom:1rem">' +
@@ -2820,17 +4207,18 @@ if (blocked) {
         '<div class="form-group"><label>Back (answer)</label><textarea id="fcBack" rows="2" placeholder="If y = f(g(x)), then dy/dx = f\'(g(x)) · g\'(x)"></textarea></div>' +
         '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.5rem">' +
         '<button type="button" class="btn btn-primary btn-sm" id="fcAddBtn">Add flashcard</button>' +
-        '<span id="fcSummary" class="mono-stat"></span></div></div>' +
+        '<span id="fcSummary" class="mono-stat tabular-nums"></span></div></div>' +
+        '<div id="fcDeckFilters" class="group-type-filters" style="margin-bottom:0.85rem"></div>' +
         '<div id="fcGrid" class="flashcard-grid"></div>' +
         '</div>' +
         '<div id="studyTabFocus" style="display:none">' +
         '<div class="card focus-timer-card">' +
         '<div class="focus-modes">' +
-        '<button type="button" class="chip active" data-fmode="focus" data-mins="25">Focus · 25m</button>' +
-        '<button type="button" class="chip" data-fmode="short" data-mins="5">Short break · 5m</button>' +
-        '<button type="button" class="chip" data-fmode="long" data-mins="15">Long break · 15m</button>' +
+        '<button type="button" class="seg-tab active" data-fmode="focus" data-mins="25">Focus · 25m</button>' +
+        '<button type="button" class="seg-tab" data-fmode="short" data-mins="5">Short break · 5m</button>' +
+        '<button type="button" class="seg-tab" data-fmode="long" data-mins="15">Long break · 15m</button>' +
         '</div>' +
-        '<div id="focusClock" class="focus-clock">25:00</div>' +
+        '<div id="focusClock" class="focus-clock tabular-nums">25:00</div>' +
         '<p id="focusLabel" class="focus-sub">Deep work session</p>' +
         '<div class="focus-controls">' +
         '<button type="button" class="btn btn-primary" id="focusToggleBtn">Start</button>' +
@@ -2839,37 +4227,169 @@ if (blocked) {
         '<div id="studyTabNotes" style="display:none">' +
         '<div class="card">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;flex-wrap:wrap;gap:0.5rem">' +
-        '<h3 style="margin:0">Quick revision notes</h3>' +
-        '<span id="quickNotesStatus" style="font-size:0.82rem;color:var(--text-muted)">Saved on this device</span></div>' +
-        '<textarea id="quickNotesArea" rows="12" style="width:100%;padding:0.85rem;border:1px solid var(--border);border-radius:10px;font-family:inherit;line-height:1.6" placeholder="Capture formulas, lecture takeaways, and exam checkpoints…"></textarea>' +
+        '<div><h3 style="margin:0">Quick revision notes</h3><span id="quickNotesStatus" class="comm-meta">Saved on this device</span></div>' +
+        '<button type="button" class="btn btn-outline btn-sm" id="btnExportNotes">' + composerIcon("download") + ' <span>Download .txt</span></button></div>' +
+        '<textarea id="quickNotesArea" rows="13" style="width:100%;padding:0.9rem;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--text);font-family:inherit;line-height:1.65" placeholder="Capture formulas, lecture takeaways, and exam checkpoints…"></textarea>' +
         '</div></div>';
 
+      function switchStudyTab(target) {
+        document.querySelectorAll("#studyTabs .seg-tab").forEach(function (t) {
+          t.classList.toggle("active", t.getAttribute("data-stab") === target);
+        });
+        document.getElementById("studyTabResources").style.display = target === "resources" ? "block" : "none";
+        document.getElementById("studyTabFlashcards").style.display = target === "flashcards" ? "block" : "none";
+        document.getElementById("studyTabFocus").style.display = target === "focus" ? "block" : "none";
+        document.getElementById("studyTabNotes").style.display = target === "notes" ? "block" : "none";
+      }
       document.querySelectorAll("#studyTabs .seg-tab").forEach(function (tab) {
-        tab.onclick = function () {
-          var target = tab.getAttribute("data-stab");
-          document.querySelectorAll("#studyTabs .seg-tab").forEach(function (t) {
-            t.classList.toggle("active", t === tab);
-          });
-          document.getElementById("studyTabResources").style.display = target === "resources" ? "block" : "none";
-          document.getElementById("studyTabFlashcards").style.display = target === "flashcards" ? "block" : "none";
-          document.getElementById("studyTabFocus").style.display = target === "focus" ? "block" : "none";
-          document.getElementById("studyTabNotes").style.display = target === "notes" ? "block" : "none";
+        tab.onclick = function () { switchStudyTab(tab.getAttribute("data-stab")); };
+      });
+      document.querySelectorAll("#studyStats .hub-stat").forEach(function (btn) {
+        btn.onclick = function () {
+          var t = btn.getAttribute("data-sjump");
+          if (t === "saved") {
+            switchStudyTab("resources");
+            activeRType = "saved";
+            document.querySelectorAll("#resourceTypeFilters .seg-tab").forEach(function (c) {
+              c.classList.toggle("active", c.getAttribute("data-rtype") === "saved");
+            });
+            paintResources();
+          } else {
+            switchStudyTab(t);
+          }
         };
       });
+
+      // Upload Resource Modal
+      function openUploadResourceModal() {
+        if (isFeatureEnabled("uploads_resources") === false) {
+          toast("Study Hub uploads are temporarily disabled by the platform admin", "error");
+          return;
+        }
+        var m = openScModal({
+          title: "Upload study resource",
+          subtitle: "Share PDFs, slides, past papers, spreadsheets, images, or study links (max 20 MB)",
+          size: "md",
+          bodyHtml:
+            '<div class="friendly-form">' +
+            '<div class="form-row"><div class="form-group"><label for="rTitle">Title</label><input id="rTitle" placeholder="e.g. Anatomy revision notes"></div>' +
+            '<div class="form-group"><label for="rSubject">Subject</label><input id="rSubject" placeholder="e.g. Anatomy"></div></div>' +
+            '<div class="form-row"><div class="form-group"><label for="rType">Category</label><select id="rType"><option value="notes">Lecture notes</option><option value="past_paper">Past paper</option><option value="guide">Study guide</option><option value="slides">Slides</option><option value="other">Other</option></select></div>' +
+            '<div class="form-group"><label for="rVis">Visibility</label><select id="rVis"><option value="institution">Institution</option><option value="public">Public</option><option value="programme">Programme only</option></select></div></div>' +
+            '<div class="form-group"><label for="rDesc">Description</label><textarea id="rDesc" rows="3" placeholder="What does this resource cover? Key topics, exam year, or notes…"></textarea></div>' +
+            '<div class="form-group"><label for="rLink">External link (optional)</label><input id="rLink" type="url" inputmode="url" placeholder="https://…"></div>' +
+            '<div class="form-group"><label for="rFile">File (PDF, Office, CSV, TXT, or image — max 20 MB)</label>' +
+            '<input type="file" id="rFile" accept=".pdf,image/*,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.rtf">' +
+            '<div id="rFilePreview" class="upload-inline-status" style="display:none"></div></div>' +
+            '<div id="rUploadError" class="inline-upload-error" role="alert" style="display:none"></div>' +
+            '<div id="rUploadProgress" class="upload-progress-wrap" style="display:none">' +
+            '<div class="upload-progress-label">Preparing upload…</div>' +
+            '<div class="upload-progress-track"><div class="upload-progress-fill" style="width:0%"></div></div></div>' +
+            '<div class="sc-modal-actions">' +
+            '<button class="btn btn-outline btn-sm" type="button" id="cancelResource">Cancel</button>' +
+            '<button class="btn btn-primary btn-sm" type="button" id="submitResource">Publish resource</button></div></div>'
+        });
+        var rFileEl = m.body.querySelector("#rFile");
+        var rFilePrev = m.body.querySelector("#rFilePreview");
+        var rErrEl = m.body.querySelector("#rUploadError");
+        var rProgEl = m.body.querySelector("#rUploadProgress");
+        rFileEl.onchange = function () {
+          setInlineError(rErrEl, "");
+          var f = rFileEl.files && rFileEl.files[0];
+          if (!f) { rFilePrev.style.display = "none"; rFilePrev.textContent = ""; return; }
+          if (f.size > 20 * 1024 * 1024) {
+            setInlineError(rErrEl, "File exceeds 20 MB (" + formatFileSizeSafe(f.size) + ").");
+            rFileEl.value = "";
+            rFilePrev.style.display = "none";
+            return;
+          }
+          rFilePrev.style.display = "block";
+          rFilePrev.className = "upload-inline-status is-ok";
+          rFilePrev.textContent = "Ready: " + f.name + " (" + formatFileSizeSafe(f.size) + ")";
+        };
+        m.body.querySelector("#cancelResource").onclick = function () { m.close(); };
+        m.body.querySelector("#submitResource").onclick = async function () {
+          var title = m.body.querySelector("#rTitle").value.trim();
+          setInlineError(rErrEl, "");
+          if (!title) { setInlineError(rErrEl, "Title is required."); return; }
+          var btn = m.body.querySelector("#submitResource");
+          btn.disabled = true; btn.classList.add("is-loading");
+          try {
+            var rawRLink = m.body.querySelector("#rLink").value.trim();
+            var fileUrl = rawRLink ? normalizeLinkInput(rawRLink) : null;
+            var fileType = null, fileSize = null, mime = null;
+            var file = rFileEl.files && rFileEl.files[0];
+            if (file) {
+              setProgressBar(rProgEl, 5, "Preparing file upload…");
+              var up = await StudeCoDB.uploadResourceFile(file, {
+                onProgress: function (pct) { setProgressBar(rProgEl, pct, "Uploading resource… " + pct + "%"); }
+              });
+              fileUrl = up.url; fileType = up.mime; fileSize = up.size; mime = up.mime;
+            }
+            setProgressBar(rProgEl, 100, "Publishing resource…");
+            await StudeCoDB.createResource({
+              title: title,
+              subject: m.body.querySelector("#rSubject").value.trim(),
+              description: m.body.querySelector("#rDesc").value.trim(),
+              file_url: fileUrl,
+              file_type: fileType,
+              mime_type: mime,
+              file_size: fileSize,
+              resource_type: m.body.querySelector("#rType").value,
+              visibility: m.body.querySelector("#rVis").value
+            });
+            m.close();
+            toast("Resource published!", "success");
+            loadResourcesList();
+          } catch (e) {
+            setProgressBar(rProgEl, null);
+            var msg = (e && e.message) || "Resource upload failed.";
+            setInlineError(rErrEl, msg);
+            toast(msg, "error");
+          } finally {
+            btn.disabled = false; btn.classList.remove("is-loading");
+          }
+        };
+      }
+      document.getElementById("btnNewResource").onclick = openUploadResourceModal;
 
       // Flashcards logic
       function renderFlashcards() {
         var grid = document.getElementById("fcGrid");
         var sum = document.getElementById("fcSummary");
+        var dfEl = document.getElementById("fcDeckFilters");
+        var stFc = document.getElementById("stStatFc");
         if (!grid) return;
         var cards = loadFlashcards();
         var mastered = cards.filter(function (c) { return c.mastered; }).length;
         if (sum) sum.textContent = cards.length + " cards · " + mastered + " mastered";
-        if (!cards.length) {
+        if (stFc) stFc.textContent = String(cards.length);
+        var deckNames = [];
+        cards.forEach(function (c) {
+          var d = c.deck || "General";
+          if (deckNames.indexOf(d) < 0) deckNames.push(d);
+        });
+        if (activeDeck !== "all" && deckNames.indexOf(activeDeck) < 0) activeDeck = "all";
+        if (dfEl) {
+          dfEl.innerHTML = deckNames.length > 1
+            ? ('<button type="button" class="seg-tab' + (activeDeck === "all" ? " active" : "") + '" data-deck="all">All decks</button>' +
+              deckNames.map(function (d) {
+                return '<button type="button" class="seg-tab' + (activeDeck === d ? " active" : "") + '" data-deck="' + escapeHtml(d) + '">' + escapeHtml(d) + '</button>';
+              }).join(""))
+            : "";
+          dfEl.querySelectorAll(".seg-tab").forEach(function (tb) {
+            tb.onclick = function () { activeDeck = tb.getAttribute("data-deck") || "all"; renderFlashcards(); };
+          });
+        }
+        var shown = cards.map(function (c, idx) { return { c: c, idx: idx }; }).filter(function (x) {
+          return activeDeck === "all" || (x.c.deck || "General") === activeDeck;
+        });
+        if (!shown.length) {
           grid.innerHTML = '<div class="empty-state"><p>No flashcards yet. Add your first Q/A card above.</p></div>';
           return;
         }
-        grid.innerHTML = cards.map(function (c, i) {
+        grid.innerHTML = shown.map(function (item) {
+          var c = item.c, i = item.idx;
           return '<article class="flashcard-item' + (c.flipped ? " is-flipped" : "") + (c.mastered ? " is-mastered" : "") + '" data-idx="' + i + '">' +
             '<div class="fc-meta"><span>' + escapeHtml(c.deck || "General") + '</span><span>' + (c.mastered ? "Mastered" : "In review") + '</span></div>' +
             '<div class="fc-face">' + escapeHtml(c.flipped ? c.back : c.front) + '</div>' +
@@ -2881,24 +4401,20 @@ if (blocked) {
         }).join("");
         grid.querySelectorAll(".fc-flip").forEach(function (b) {
           b.onclick = function () {
-            var arr = loadFlashcards();
-            var idx = parseInt(b.dataset.idx, 10);
+            var arr = loadFlashcards(); var idx = parseInt(b.dataset.idx, 10);
             if (arr[idx]) { arr[idx].flipped = !arr[idx].flipped; saveFlashcards(arr); renderFlashcards(); }
           };
         });
         grid.querySelectorAll(".fc-master").forEach(function (b) {
           b.onclick = function () {
-            var arr = loadFlashcards();
-            var idx = parseInt(b.dataset.idx, 10);
+            var arr = loadFlashcards(); var idx = parseInt(b.dataset.idx, 10);
             if (arr[idx]) { arr[idx].mastered = !arr[idx].mastered; saveFlashcards(arr); renderFlashcards(); }
           };
         });
         grid.querySelectorAll(".fc-del").forEach(function (b) {
           b.onclick = function () {
-            var arr = loadFlashcards();
-            arr.splice(parseInt(b.dataset.idx, 10), 1);
-            saveFlashcards(arr);
-            renderFlashcards();
+            var arr = loadFlashcards(); arr.splice(parseInt(b.dataset.idx, 10), 1);
+            saveFlashcards(arr); renderFlashcards();
           };
         });
       }
@@ -2939,25 +4455,12 @@ if (blocked) {
         };
       });
       document.getElementById("focusToggleBtn").onclick = function () {
-        if (timerRunning) {
-          clearInterval(timerInterval);
-          timerRunning = false;
-          paintTimer();
-          return;
-        }
-        timerRunning = true;
-        paintTimer();
+        if (timerRunning) { clearInterval(timerInterval); timerRunning = false; paintTimer(); return; }
+        timerRunning = true; paintTimer();
         timerInterval = setInterval(function () {
           if (!document.getElementById("focusClock")) { clearInterval(timerInterval); return; }
-          if (timerSeconds > 0) {
-            timerSeconds -= 1;
-            paintTimer();
-          } else {
-            clearInterval(timerInterval);
-            timerRunning = false;
-            paintTimer();
-            toast("Session complete. Take a quick stretch.", "success");
-          }
+          if (timerSeconds > 0) { timerSeconds -= 1; paintTimer(); }
+          else { clearInterval(timerInterval); timerRunning = false; paintTimer(); toast("Session complete. Take a quick stretch.", "success"); }
         }, 1000);
       };
       document.getElementById("focusResetBtn").onclick = function () {
@@ -2969,134 +4472,129 @@ if (blocked) {
       // Quick notes logic
       var notesArea = document.getElementById("quickNotesArea");
       var notesStatus = document.getElementById("quickNotesStatus");
+      var stNotesEl = document.getElementById("stStatNotes");
       try { notesArea.value = localStorage.getItem(notesKey) || ""; } catch (e) {}
+      if (stNotesEl) stNotesEl.textContent = String(countWords(notesArea.value));
       var notesTimer = null;
       notesArea.oninput = function () {
         if (notesStatus) notesStatus.textContent = "Saving…";
+        if (stNotesEl) stNotesEl.textContent = String(countWords(notesArea.value));
         clearTimeout(notesTimer);
         notesTimer = setTimeout(function () {
           try { localStorage.setItem(notesKey, notesArea.value); } catch (e) {}
-          if (notesStatus) notesStatus.textContent = "Saved locally";
+          if (notesStatus) notesStatus.textContent = "Saved locally · " + countWords(notesArea.value) + " words";
         }, 250);
       };
+      document.getElementById("btnExportNotes").onclick = function () {
+        var text = notesArea.value || "";
+        if (!text.trim()) return toast("Write some notes first", "error");
+        try {
+          var blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+          var a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "studeco-revision-notes.txt";
+          document.body.appendChild(a);
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 300);
+        } catch (e) { toast("Could not download notes", "error"); }
+      };
 
-      // Resources logic
-      document.getElementById("btnNewResource").onclick = function () {
-        if (isFeatureEnabled("uploads_resources") === false) {
-          toast("Study Hub uploads are temporarily disabled by the platform admin", "error");
+      function updateStudyStats() {
+        var stR = document.getElementById("stStatRes");
+        var stS = document.getElementById("stStatSaved");
+        if (stR) stR.textContent = String(allResources.length);
+        if (stS) {
+          var cnt = 0;
+          Object.keys(savedMap || {}).forEach(function (k) { if (savedMap[k]) cnt++; });
+          stS.textContent = String(cnt);
+        }
+      }
+
+      function paintResources() {
+        var list = document.getElementById("resourcesList");
+        if (!list) return;
+        var q = (document.getElementById("rSearch").value || "").trim().toLowerCase();
+        var subj = (document.getElementById("rFilterSubject").value || "").trim().toLowerCase();
+        var sortBy = (document.getElementById("rSort").value || "newest");
+        var filtered = allResources.filter(function (r) {
+          if (activeRType === "saved" && !savedMap[r.id]) return false;
+          if (activeRType !== "all" && activeRType !== "saved") {
+            if (String(r.resource_type || "other").toLowerCase() !== activeRType) return false;
+          }
+          if (subj && String(r.subject || "").toLowerCase().indexOf(subj) < 0) return false;
+          if (q) {
+            var hay = ((r.title || "") + " " + (r.description || "") + " " + (r.subject || "") + " " + ((r.uploader && r.uploader.full_name) || "")).toLowerCase();
+            if (hay.indexOf(q) < 0) return false;
+          }
+          return true;
+        }).slice();
+        filtered.sort(function (a, b) {
+          if (sortBy === "title") return String(a.title || "").localeCompare(String(b.title || ""));
+          if (sortBy === "largest") return (Number(b.file_size) || 0) - (Number(a.file_size) || 0);
+          return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+        });
+        if (!filtered.length) {
+          list.innerHTML = '<div class="empty-state"><p>' +
+            (activeRType === "saved" ? "No saved resources yet. Save any note or paper to keep it here." : "No resources match your filters.") +
+            '</p>' + (activeRType !== "all" || q || subj ? '<button type="button" class="btn btn-outline btn-sm" id="resResetBtn">Reset filters</button>' : '') + '</div>';
+          var rb = document.getElementById("resResetBtn");
+          if (rb) rb.onclick = function () {
+            activeRType = "all";
+            document.getElementById("rSearch").value = "";
+            document.getElementById("rFilterSubject").value = "";
+            document.querySelectorAll("#resourceTypeFilters .seg-tab").forEach(function (c) {
+              c.classList.toggle("active", c.getAttribute("data-rtype") === "all");
+            });
+            paintResources();
+          };
           return;
         }
-        document.getElementById("resourceForm").style.display = "block";
-      };
-      document.getElementById("cancelResource").onclick = function () { document.getElementById("resourceForm").style.display = "none"; };
-      document.getElementById("rSearchBtn").onclick = function () { loadResourcesList(); };
-      document.getElementById("rSearch").onkeydown = function (e) { if (e.key === "Enter") loadResourcesList(); };
-      var activeRType = "all";
-      document.querySelectorAll("#resourceTypeFilters .chip").forEach(function (chip) {
-        chip.onclick = function () {
-          activeRType = chip.getAttribute("data-rtype") || "all";
-          document.querySelectorAll("#resourceTypeFilters .chip").forEach(function (c) {
-            c.classList.toggle("active", c === chip);
+        list.innerHTML = filtered.map(function (r) { return resourceCardHtml(r, { savedMap: savedMap }); }).join("");
+        bindResourceCardActions(list, {
+          savedMap: savedMap,
+          onBookmarkChange: function () { updateStudyStats(); if (activeRType === "saved") paintResources(); },
+          onDeleted: function (id) {
+            allResources = allResources.filter(function (x) { return x.id !== id; });
+            updateStudyStats();
+            paintResources();
+          }
+        });
+      }
+
+      document.getElementById("rSearch").oninput = paintResources;
+      document.getElementById("rFilterSubject").oninput = paintResources;
+      document.getElementById("rSort").onchange = paintResources;
+      document.querySelectorAll("#resourceTypeFilters .seg-tab").forEach(function (tab) {
+        tab.onclick = function () {
+          activeRType = tab.getAttribute("data-rtype") || "all";
+          document.querySelectorAll("#resourceTypeFilters .seg-tab").forEach(function (t) {
+            t.classList.toggle("active", t === tab);
           });
-          loadResourcesList();
+          paintResources();
         };
       });
-
-      document.getElementById("submitResource").onclick = async function () {
-        var title = document.getElementById("rTitle").value.trim();
-        if (!title) return toast("Title required", "error");
-        var btn = document.getElementById("submitResource");
-        btn.disabled = true; btn.classList.add("is-loading");
-        try {
-          var fileUrl = document.getElementById("rLink").value.trim() || null;
-          if (fileUrl && safeUrl(fileUrl, "") === "") throw new Error("Enter a valid http(s) link");
-          var fileType = null, fileSize = null, mime = null;
-          var file = document.getElementById("rFile").files && document.getElementById("rFile").files[0];
-          if (file) {
-            var up = await StudeCoDB.uploadResourceFile(file);
-            fileUrl = up.url; fileType = up.mime; fileSize = up.size; mime = up.mime;
-          }
-          await StudeCoDB.createResource({
-            title: title,
-            subject: document.getElementById("rSubject").value.trim(),
-            description: document.getElementById("rDesc").value.trim(),
-            file_url: fileUrl,
-            file_type: fileType,
-            mime_type: mime,
-            file_size: fileSize,
-            resource_type: document.getElementById("rType").value,
-            visibility: document.getElementById("rVis").value
-          });
-          toast("Resource published", "success");
-          renderStudy();
-        } catch (e) { toast(e.message, "error"); }
-        finally { btn.disabled = false; btn.classList.remove("is-loading"); }
-      };
-      applyUploadFlagsIn(contentArea);
-      window.__studecoRefreshStudy = loadResourcesList;
-      loadResourcesList();
 
       async function loadResourcesList() {
         var list = document.getElementById("resourcesList");
         if (!list) return;
-        list.innerHTML = '<div class="empty-state">Loading…</div>';
+        list.innerHTML = '<div class="empty-state">Loading resources…</div>';
         try {
-          var resources = await StudeCoDB.getResources({
-            search: document.getElementById("rSearch").value.trim() || null,
-            subject: document.getElementById("rFilterSubject").value.trim() || null,
-            resourceType: activeRType !== "all" ? activeRType : null
-          });
-          if (!resources.length) {
-            list.innerHTML = '<div class="empty-state"><p>No resources match this filter yet.</p></div>';
-            return;
-          }
-          list.innerHTML = resources.map(function (r) {
-            var safeLink = r.file_url ? safeUrl(r.file_url, "") : "";
-            var link = safeLink
-              ? '<a class="btn btn-sm btn-outline" href="' + escapeHtml(safeLink) + '" target="_blank" rel="noopener">Open / Download</a>'
-              : "";
-            var isOwner = r.uploader_id === user.id || r.uploader?.id === user.id;
-            var metaParts = [r.subject, r.resource_type ? String(r.resource_type).replace(/_/g, " ") : "", "By " + (r.uploader?.full_name || "Student"), timeAgo(r.created_at)].filter(Boolean);
-            return '<div class="resource-card"><div class="resource-body">' +
-              "<strong>" + escapeHtml(r.title) + "</strong>" +
-              '<p class="meta-line">' + metaParts.map(escapeHtml).join(" · ") + "</p>" +
-              '<p style="font-size:0.9rem;color:var(--text-muted);margin:0.4rem 0 0">' + escapeHtml(r.description || "") + "</p>" +
-              '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem">' + link +
-              '<button type="button" class="btn btn-sm btn-outline res-bm" data-id="' + r.id + '">Save</button>' +
-              '<button type="button" class="btn btn-sm btn-outline res-report" data-id="' + r.id + '">Report</button>' +
-              (isOwner ? '<button type="button" class="btn btn-sm btn-outline res-del" data-id="' + r.id + '">Delete</button>' : "") +
-              "</div></div></div>";
-          }).join("");
-          list.querySelectorAll(".res-bm").forEach(function (b) {
-            b.onclick = async function () {
-              try {
-                var on = await StudeCoDB.toggleResourceBookmark(b.dataset.id);
-                toast(on ? "Saved" : "Removed from saved", "success");
-                b.textContent = on ? "Saved" : "Save";
-              } catch (e) { toast(e.message || "Could not update bookmark", "error"); }
-            };
-          });
-          list.querySelectorAll(".res-report").forEach(function (b) {
-            b.onclick = async function () {
-              var reason = prompt("Reason for report");
-              if (!reason) return;
-              try {
-                await StudeCoDB.submitReport({ targetType: "resource", targetId: b.dataset.id, reason: reason });
-                toast("Report submitted", "success");
-              } catch (e) { toast(e.message, "error"); }
-            };
-          });
-          list.querySelectorAll(".res-del").forEach(function (b) {
-            b.onclick = async function () {
-              if (!confirm("Delete this resource?")) return;
-              try { await StudeCoDB.deleteResource(b.dataset.id); toast("Deleted", "success"); loadResourcesList(); }
-              catch (e) { toast(e.message, "error"); }
-            };
-          });
+          var res = await Promise.all([
+            StudeCoDB.getResources({}),
+            StudeCoDB.getResourceBookmarkIds ? StudeCoDB.getResourceBookmarkIds().catch(function () { return {}; }) : Promise.resolve({})
+          ]);
+          allResources = res[0] || [];
+          savedMap = res[1] || {};
+          updateStudyStats();
+          paintResources();
         } catch (e) {
-          list.innerHTML = '<div class="empty-state"><p>Could not load resources</p></div>';
+          list.innerHTML = '<div class="empty-state"><p>Could not load resources right now.</p></div>';
         }
       }
+
+      applyUploadFlagsIn(contentArea);
+      window.__studecoRefreshStudy = loadResourcesList;
+      loadResourcesList();
     }
 
     async function renderMarketplace() {
@@ -3125,7 +4623,12 @@ if (blocked) {
         '<div class="form-group"><label>Type</label><select id="lType"><option value="sale">For sale</option><option value="rent">For rent</option><option value="loan">Loan</option><option value="free">Free</option></select></div></div>' +
         '<div class="form-row"><div class="form-group"><label>Condition</label><select id="lCond"><option value="new">New</option><option value="good" selected>Good</option><option value="fair">Fair</option></select></div>' +
         '<div class="form-group"><label>Visibility</label><select id="lVis"><option value="institution">Institution</option><option value="public">Public</option><option value="programme">Programme</option></select></div></div>' +
-        '<div class="form-group"><label>Photo (optional)</label><input type="file" id="lImage" accept="image/*"></div>' +
+        '<div class="form-group"><label>Photo (optional, max 10 MB)</label><input type="file" id="lImage" accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/*">' +
+        '<div id="lImagePreview" class="pc-media-preview" style="display:none;margin-top:0.5rem"></div></div>' +
+        '<div id="lUploadError" class="inline-upload-error" role="alert" style="display:none"></div>' +
+        '<div id="lUploadProgress" class="upload-progress-wrap" style="display:none">' +
+        '<div class="upload-progress-label">Preparing upload…</div>' +
+        '<div class="upload-progress-track"><div class="upload-progress-fill" style="width:0%"></div></div></div>' +
         '<button class="btn btn-primary btn-sm" id="submitListing" type="button">Publish listing</button> <button class="btn btn-outline btn-sm" id="cancelListing" type="button">Cancel</button></div></div>' +
         '<div class="group-type-filters" id="listingFilters">' +
         '<button type="button" class="chip active" data-lstatus="available">Available</button>' +
@@ -3147,17 +4650,50 @@ if (blocked) {
         document.getElementById("listingForm").style.display = "block";
       };
       document.getElementById("cancelListing").onclick = function () { document.getElementById("listingForm").style.display = "none"; };
+      var lImgInput = document.getElementById("lImage");
+      var lImgPrev = document.getElementById("lImagePreview");
+      var lErrEl = document.getElementById("lUploadError");
+      var lProgEl = document.getElementById("lUploadProgress");
+      var lPreviewUrl = null;
+      if (lImgInput && lImgPrev) {
+        lImgInput.onchange = function () {
+          setInlineError(lErrEl, "");
+          if (lPreviewUrl) { try { URL.revokeObjectURL(lPreviewUrl); } catch (eR) {} lPreviewUrl = null; }
+          var f = lImgInput.files && lImgInput.files[0];
+          if (!f) { lImgPrev.style.display = "none"; lImgPrev.innerHTML = ""; return; }
+          if (f.size > 10 * 1024 * 1024) {
+            setInlineError(lErrEl, "Photo must be under 10 MB.");
+            lImgInput.value = "";
+            return;
+          }
+          lPreviewUrl = URL.createObjectURL(f);
+          lImgPrev.style.display = "block";
+          lImgPrev.innerHTML = '<div class="pc-media-card"><img src="' + escapeHtml(lPreviewUrl) + '" alt="Listing photo preview">' +
+            '<div class="pc-media-footer"><span>' + escapeHtml(f.name) + ' · ' + formatFileSizeSafe(f.size) + '</span>' +
+            '<button type="button" class="btn btn-sm btn-outline" id="clearListingImg">Remove</button></div></div>';
+          document.getElementById("clearListingImg").onclick = function () {
+            lImgInput.value = "";
+            lImgPrev.style.display = "none";
+            lImgPrev.innerHTML = "";
+          };
+        };
+      }
       document.getElementById("submitListing").onclick = async function () {
         var title = document.getElementById("lTitle").value.trim();
-        if (!title) return toast("Title required", "error");
+        setInlineError(lErrEl, "");
+        if (!title) { setInlineError(lErrEl, "Title is required."); return; }
         var btn = document.getElementById("submitListing");
         btn.disabled = true; btn.classList.add("is-loading");
         try {
           var imageUrl = null;
-          var file = document.getElementById("lImage").files && document.getElementById("lImage").files[0];
+          var file = lImgInput && lImgInput.files && lImgInput.files[0];
           if (file && StudeCoDB.uploadListingImage) {
-            imageUrl = await StudeCoDB.uploadListingImage(file);
+            setProgressBar(lProgEl, 5, "Preparing photo upload…");
+            imageUrl = await StudeCoDB.uploadListingImage(file, {
+              onProgress: function (pct) { setProgressBar(lProgEl, pct, "Uploading photo… " + pct + "%"); }
+            });
           }
+          setProgressBar(lProgEl, 100, "Publishing listing…");
           await StudeCoDB.createListing({
             title: title,
             description: document.getElementById("lDesc").value.trim(),
@@ -3170,7 +4706,12 @@ if (blocked) {
           });
           toast("Listing published!", "success");
           renderMarketplace();
-        } catch (e) { toast(e.message, "error"); }
+        } catch (e) {
+          setProgressBar(lProgEl, null);
+          var msg = (e && e.message) || "Could not publish listing.";
+          setInlineError(lErrEl, msg);
+          toast(msg, "error");
+        }
         finally { btn.disabled = false; btn.classList.remove("is-loading"); }
       };
 
@@ -3280,116 +4821,288 @@ if (blocked) {
         return;
       }
       var canPostOpp = isFeatureEnabled("opportunity_user_posts") !== false && isFeatureEnabled("opportunities") !== false;
-      var savedOnly = false;
+      var activeCat = "all";
+      var activeStatus = "open";
+      var allOpps = [];
+      var saved = {};
       pageTitle.textContent = "Opportunities";
-      contentArea.innerHTML =
-        '<div class="page-hero-card"><h2>Opportunities</h2><p>Scholarships, internships, events and research — matched to your campus.</p></div>' +
-        '<div class="card" style="margin-bottom:1.25rem">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem">' +
-        '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;flex:1;min-width:240px">' +
-        '<input id="oppSearch" placeholder="Search title or keyword…" style="flex:1;min-width:160px;max-width:260px">' +
-        '<select id="oppCat"><option value="">All categories</option><option value="scholarship">Scholarships</option><option value="internship">Internships</option><option value="job">Jobs</option><option value="competition">Competitions</option><option value="event">Events</option><option value="research">Research</option></select>' +
-        '<button class="btn btn-outline btn-sm" type="button" id="oppSavedToggle">Saved only</button>' +
-        '<button class="btn btn-outline btn-sm" type="button" id="oppFilter">Filter</button></div>' +
-        '<button class="btn btn-primary btn-sm" type="button" id="btnNewOpp">+ Post opportunity</button></div>' +
-        '<div id="oppForm" class="friendly-form" style="display:none;margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border)">' +
-        '<div class="form-row"><div class="form-group"><label>Title</label><input id="oppTitle" placeholder="e.g. National Bank internship 2026"></div>' +
-        '<div class="form-group"><label>Category</label><select id="oppNewCat"><option value="scholarship">Scholarship</option><option value="internship">Internship</option><option value="job">Job</option><option value="competition">Competition</option><option value="event">Event</option><option value="research">Research</option><option value="other">Other</option></select></div></div>' +
-        '<div class="form-group"><label>Description</label><textarea id="oppDesc" rows="3" placeholder="Eligibility, benefits, how to apply…"></textarea></div>' +
-        '<div class="form-row"><div class="form-group"><label>Link</label><input id="oppLink" placeholder="https://…"></div>' +
-        '<div class="form-group"><label>Deadline</label><input id="oppDeadline" type="date"></div></div>' +
-        '<button class="btn btn-primary btn-sm" type="button" id="submitOpp">Publish</button> <button class="btn btn-outline btn-sm" type="button" id="cancelOpp">Cancel</button></div></div>' +
-        '<div id="oppList" class="features-grid"><div class="empty-state">Loading…</div></div>';
 
-      document.getElementById("oppFilter").onclick = loadOpps;
-      document.getElementById("oppCat").onchange = loadOpps;
-      document.getElementById("oppSearch").onkeydown = function (e) { if (e.key === "Enter") loadOpps(); };
-      document.getElementById("oppSavedToggle").onclick = function () {
-        savedOnly = !savedOnly;
-        this.classList.toggle("active", savedOnly);
-        this.textContent = savedOnly ? "Showing saved" : "Saved only";
-        loadOpps();
-      };
-      var btnNewOpp = document.getElementById("btnNewOpp");
-      if (btnNewOpp) {
-        if (!canPostOpp) btnNewOpp.style.display = "none";
-        else btnNewOpp.onclick = function () { document.getElementById("oppForm").style.display = "block"; };
+      contentArea.innerHTML =
+        '<div class="hub-hero">' +
+        '<div class="hub-hero-copy"><h2>Opportunities</h2>' +
+        '<p>Scholarships, internships, graduate roles, competitions, events, and research calls tailored to your track.</p></div>' +
+        (canPostOpp ? '<button class="btn btn-primary btn-sm" type="button" id="btnNewOpp">' + composerIcon("plus") + ' <span>Post opportunity</span></button>' : '') +
+        '</div>' +
+        '<div class="hub-stats-strip" id="oppStats">' +
+        '<button type="button" class="hub-stat" data-ojump="open"><strong id="oppStatOpen">—</strong><span>Open now</span></button>' +
+        '<button type="button" class="hub-stat" data-ojump="soon"><strong id="oppStatSoon">—</strong><span>Closing soon</span></button>' +
+        '<button type="button" class="hub-stat" data-ojump="saved"><strong id="oppStatSaved">—</strong><span>Saved</span></button>' +
+        '</div>' +
+        '<div class="comm-toolbar" style="margin-bottom:0.65rem">' +
+        '<div class="comm-search-wrap">' + composerIcon("search") +
+        '<input id="oppSearch" type="search" placeholder="Search scholarships, internships, organizations…" autocomplete="off"></div>' +
+        '<select id="oppStatusFilter" class="pc-vis-select" aria-label="Status filter">' +
+        '<option value="open" selected>Open only</option><option value="soon">Closing within 7 days</option><option value="saved">Saved only</option><option value="all">All (incl. closed)</option></select>' +
+        '<select id="oppSort" class="pc-vis-select" aria-label="Sort opportunities">' +
+        '<option value="deadline">Deadline soonest</option><option value="newest">Newest added</option><option value="title">Title A–Z</option></select>' +
+        '</div>' +
+        '<div class="group-type-filters" id="oppCatTabs" role="tablist">' +
+        '<button type="button" class="seg-tab active" data-ocat="all">All</button>' +
+        '<button type="button" class="seg-tab" data-ocat="scholarship">Scholarships</button>' +
+        '<button type="button" class="seg-tab" data-ocat="internship">Internships</button>' +
+        '<button type="button" class="seg-tab" data-ocat="job">Jobs</button>' +
+        '<button type="button" class="seg-tab" data-ocat="competition">Competitions</button>' +
+        '<button type="button" class="seg-tab" data-ocat="event">Events</button>' +
+        '<button type="button" class="seg-tab" data-ocat="research">Research</button>' +
+        '</div>' +
+        '<div id="oppList" class="opp-grid"><div class="empty-state">Loading opportunities…</div></div>';
+
+      function openOpportunityDetailModal(o) {
+        var isSaved = !!saved[o.id];
+        var dm = opportunityDeadlineMeta(o.deadline);
+        var link = safeUrl(o.link || o.link_url || "", "");
+        var hasLink = link && link !== "#";
+        var catText = String(o.category || "opportunity").replace(/_/g, " ");
+        catText = catText.charAt(0).toUpperCase() + catText.slice(1);
+        var m = openScModal({
+          title: o.title || "Opportunity",
+          subtitle: [catText, o.institution ? instLabel(o.institution) : "All campuses", dm.dateText ? ("Deadline: " + dm.dateText) : "Rolling deadline"].join(" · "),
+          size: "md",
+          bodyHtml:
+            '<div class="opp-detail-meta">' +
+            '<span class="opp-status is-' + dm.status + '">' + escapeHtml(dm.label) + '</span>' +
+            (dm.dateText ? '<span class="comm-meta tabular-nums">' + composerIcon("calendar") + ' ' + escapeHtml(dm.dateText) + '</span>' : '') +
+            '</div>' +
+            '<div class="opp-detail-desc">' + formatPostContent(o.description || "No additional details provided.") + '</div>' +
+            (hasLink ? linkCardHtml(link) : '') +
+            '<div class="sc-modal-actions" style="justify-content:flex-start;margin-top:1.1rem">' +
+            (hasLink && dm.status !== "expired" ? '<a class="btn btn-primary btn-sm" href="' + escapeHtml(link) + '" target="_blank" rel="noopener noreferrer">' + composerIcon("external") + ' <span>Apply now</span></a>' : (hasLink ? '<a class="btn btn-outline btn-sm" href="' + escapeHtml(link) + '" target="_blank" rel="noopener noreferrer">Open link</a>' : '')) +
+            '<button type="button" class="btn btn-outline btn-sm" id="odSaveBtn">' + composerIcon("bookmark") + ' <span>' + (isSaved ? "Saved" : "Save") + '</span></button>' +
+            (hasLink ? '<button type="button" class="btn btn-outline btn-sm" id="odCopyBtn">' + composerIcon("copy") + ' <span>Copy link</span></button>' : '') +
+            '</div>'
+        });
+        m.body.querySelector("#odSaveBtn").onclick = async function () {
+          var sb = m.body.querySelector("#odSaveBtn");
+          try {
+            var on = await StudeCoDB.toggleSaveOpportunity(o.id);
+            if (on) saved[o.id] = true; else delete saved[o.id];
+            sb.querySelector("span").textContent = on ? "Saved" : "Save";
+            updateOppStats();
+            paintOpps();
+            toast(on ? "Opportunity saved" : "Removed from saved", "success");
+          } catch (e) { toast(e.message || "Could not update saved state", "error"); }
+        };
+        var cb = m.body.querySelector("#odCopyBtn");
+        if (cb) cb.onclick = function () { copyTextToClipboard(link, "Application link copied"); };
       }
-      document.getElementById("cancelOpp").onclick = function () { document.getElementById("oppForm").style.display = "none"; };
-      document.getElementById("submitOpp").onclick = async function () {
-        var title = document.getElementById("oppTitle").value.trim();
-        if (!title) return toast("Title required", "error");
-        var rawLink = document.getElementById("oppLink").value.trim();
-        if (rawLink && safeUrl(rawLink, "") === "") return toast("Enter a valid http(s) link", "error");
-        try {
-          await StudeCoDB.createOpportunity({
-            title: title,
-            description: document.getElementById("oppDesc").value.trim(),
-            category: document.getElementById("oppNewCat").value,
-            link_url: rawLink || null,
-            deadline: document.getElementById("oppDeadline").value || null
-          });
-          toast("Opportunity published", "success");
-          document.getElementById("oppForm").style.display = "none";
-          loadOpps();
-        } catch (e) { toast(e.message, "error"); }
-      };
+
+      function openPostOppModal() {
+        var m = openScModal({
+          title: "Post an opportunity",
+          subtitle: "Share a scholarship, internship, event, or research call with students",
+          size: "md",
+          bodyHtml:
+            '<div class="friendly-form">' +
+            '<div class="form-row"><div class="form-group"><label for="oppTitle">Title</label><input id="oppTitle" placeholder="e.g. National Bank Internship 2026"></div>' +
+            '<div class="form-group"><label for="oppNewCat">Category</label><select id="oppNewCat"><option value="scholarship">Scholarship</option><option value="internship">Internship</option><option value="job">Job</option><option value="competition">Competition</option><option value="event">Event</option><option value="research">Research</option><option value="other">Other</option></select></div></div>' +
+            '<div class="form-group"><label for="oppDesc">Description</label><textarea id="oppDesc" rows="4" placeholder="Eligibility, benefits, requirements, and how to apply…"></textarea></div>' +
+            '<div class="form-row"><div class="form-group"><label for="oppLink">Application / info link</label><input id="oppLink" type="url" inputmode="url" placeholder="https://…"></div>' +
+            '<div class="form-group"><label for="oppDeadline">Deadline (optional)</label><input id="oppDeadline" type="date"></div></div>' +
+            '<div id="oppErr" class="inline-upload-error" role="alert" style="display:none"></div>' +
+            '<div class="sc-modal-actions">' +
+            '<button class="btn btn-outline btn-sm" type="button" id="cancelOpp">Cancel</button>' +
+            '<button class="btn btn-primary btn-sm" type="button" id="submitOpp">Publish opportunity</button></div></div>'
+        });
+        var errBox = m.body.querySelector("#oppErr");
+        m.body.querySelector("#cancelOpp").onclick = function () { m.close(); };
+        m.body.querySelector("#submitOpp").onclick = async function () {
+          var btn = m.body.querySelector("#submitOpp");
+          var title = m.body.querySelector("#oppTitle").value.trim();
+          var rawLink = m.body.querySelector("#oppLink").value.trim();
+          setInlineError(errBox, "");
+          if (!title) { setInlineError(errBox, "Title is required."); return; }
+          var normLink = null;
+          if (rawLink) {
+            try { normLink = normalizeLinkInput(rawLink); }
+            catch (le) { setInlineError(errBox, le.message || "Enter a valid http(s) link."); return; }
+          }
+          btn.disabled = true; btn.classList.add("is-loading");
+          try {
+            await StudeCoDB.createOpportunity({
+              title: title,
+              description: m.body.querySelector("#oppDesc").value.trim(),
+              category: m.body.querySelector("#oppNewCat").value,
+              link_url: normLink,
+              deadline: m.body.querySelector("#oppDeadline").value || null
+            });
+            m.close();
+            toast("Opportunity published", "success");
+            loadOpps();
+          } catch (e) {
+            setInlineError(errBox, (e && e.message) || "Could not publish opportunity.");
+          } finally {
+            btn.disabled = false; btn.classList.remove("is-loading");
+          }
+        };
+      }
+      var btnNewOpp = document.getElementById("btnNewOpp");
+      if (btnNewOpp) btnNewOpp.onclick = openPostOppModal;
+
+      function updateOppStats() {
+        var openCount = 0, soonCount = 0, savedCount = 0;
+        allOpps.forEach(function (o) {
+          var dm = opportunityDeadlineMeta(o.deadline);
+          if (dm.status !== "expired") openCount++;
+          if (dm.status === "soon") soonCount++;
+          if (saved[o.id]) savedCount++;
+        });
+        var sO = document.getElementById("oppStatOpen");
+        var sS = document.getElementById("oppStatSoon");
+        var sV = document.getElementById("oppStatSaved");
+        if (sO) sO.textContent = String(openCount);
+        if (sS) sS.textContent = String(soonCount);
+        if (sV) sV.textContent = String(savedCount);
+      }
+
+      function paintOpps() {
+        var list = document.getElementById("oppList");
+        if (!list) return;
+        var q = (document.getElementById("oppSearch").value || "").trim().toLowerCase();
+        var sortBy = (document.getElementById("oppSort").value || "deadline");
+        var filtered = allOpps.filter(function (o) {
+          var dm = opportunityDeadlineMeta(o.deadline);
+          if (activeCat !== "all" && String(o.category || "other").toLowerCase() !== activeCat) return false;
+          if (activeStatus === "open" && dm.status === "expired") return false;
+          if (activeStatus === "soon" && dm.status !== "soon") return false;
+          if (activeStatus === "saved" && !saved[o.id]) return false;
+          if (q) {
+            var hay = ((o.title || "") + " " + (o.description || "") + " " + (o.category || "")).toLowerCase();
+            if (hay.indexOf(q) < 0) return false;
+          }
+          return true;
+        }).slice();
+        filtered.sort(function (a, b) {
+          if (sortBy === "title") return String(a.title || "").localeCompare(String(b.title || ""));
+          if (sortBy === "newest") return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+          var da = opportunityDeadlineMeta(a.deadline);
+          var db = opportunityDeadlineMeta(b.deadline);
+          var sa = da.status === "expired" ? 2 : (da.days === null ? 1 : 0);
+          var sb = db.status === "expired" ? 2 : (db.days === null ? 1 : 0);
+          if (sa !== sb) return sa - sb;
+          if (da.days !== null && db.days !== null) return da.days - db.days;
+          return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+        });
+        if (!filtered.length) {
+          list.innerHTML = '<div class="empty-state"><p>' +
+            (activeStatus === "saved" ? "No saved opportunities yet." : (activeStatus === "soon" ? "No opportunities closing in the next 7 days." : "No opportunities match your filters.")) +
+            '</p><button type="button" class="btn btn-outline btn-sm" id="oppResetBtn">Show all opportunities</button></div>';
+          var rb = document.getElementById("oppResetBtn");
+          if (rb) rb.onclick = function () {
+            activeCat = "all";
+            activeStatus = "all";
+            document.getElementById("oppSearch").value = "";
+            document.getElementById("oppStatusFilter").value = "all";
+            document.querySelectorAll("#oppCatTabs .seg-tab").forEach(function (t) {
+              t.classList.toggle("active", t.getAttribute("data-ocat") === "all");
+            });
+            paintOpps();
+          };
+          return;
+        }
+        var byId = {};
+        list.innerHTML = filtered.map(function (o) {
+          byId[o.id] = o;
+          var isSaved = !!saved[o.id];
+          var link = safeUrl(o.link || o.link_url || "", "");
+          var hasLink = link && link !== "#";
+          var dm = opportunityDeadlineMeta(o.deadline);
+          var catText = String(o.category || "opportunity").replace(/_/g, " ");
+          catText = catText.charAt(0).toUpperCase() + catText.slice(1);
+          var desc = String(o.description || "").trim();
+          var shortDesc = desc.length > 180 ? (desc.slice(0, 180) + "…") : desc;
+          var urgencyBar = (dm.days !== null && dm.status !== "expired" && dm.days <= 30)
+            ? '<div class="opp-urgency-track" aria-hidden="true"><div class="opp-urgency-fill is-' + dm.status + '" style="width:' + dm.pct + '%"></div></div>'
+            : '';
+          return '<article class="opp-card is-' + dm.status + '" data-oid="' + escapeHtml(o.id) + '">' +
+            '<div class="opp-card-head">' +
+            '<span class="opp-kicker opp-kicker-' + escapeHtml(String(o.category || "other").toLowerCase()) + '">' + escapeHtml(catText) + '</span>' +
+            '<span class="opp-status is-' + dm.status + '">' + escapeHtml(dm.label) + '</span>' +
+            '</div>' +
+            '<h3 class="opp-title">' + escapeHtml(o.title || "Opportunity") + '</h3>' +
+            (shortDesc ? '<p class="opp-desc">' + formatPostContent(shortDesc) + '</p>' : '') +
+            '<div class="opp-meta-row tabular-nums">' +
+            (dm.dateText ? '<span>' + composerIcon("calendar") + ' Deadline: ' + escapeHtml(dm.dateText) + '</span>' : '<span>Rolling applications</span>') +
+            (hasLink ? '<span class="res-host">' + escapeHtml(urlHostLabel(link)) + '</span>' : '') +
+            '</div>' +
+            urgencyBar +
+            '<div class="opp-actions">' +
+            '<div class="res-actions-main">' +
+            (hasLink && dm.status !== "expired" ? '<a class="btn btn-sm btn-primary" href="' + escapeHtml(link) + '" target="_blank" rel="noopener noreferrer">' + composerIcon("external") + ' <span>Apply</span></a>' : '') +
+            '<button type="button" class="btn btn-sm btn-outline opp-detail" data-id="' + escapeHtml(o.id) + '">Details</button>' +
+            '<button type="button" class="btn btn-sm btn-outline opp-save' + (isSaved ? " is-saved" : "") + '" data-id="' + escapeHtml(o.id) + '">' + composerIcon("bookmark") + ' <span>' + (isSaved ? "Saved" : "Save") + '</span></button>' +
+            '</div>' +
+            (hasLink ? '<button type="button" class="fa-btn opp-copy" data-url="' + escapeHtml(link) + '">Copy link</button>' : '') +
+            '</div></article>';
+        }).join("");
+
+        list.querySelectorAll(".opp-detail").forEach(function (b) {
+          b.onclick = function () { if (byId[b.dataset.id]) openOpportunityDetailModal(byId[b.dataset.id]); };
+        });
+        list.querySelectorAll(".opp-copy").forEach(function (b) {
+          b.onclick = function () { copyTextToClipboard(b.getAttribute("data-url") || "", "Link copied"); };
+        });
+        list.querySelectorAll(".opp-save").forEach(function (b) {
+          b.onclick = async function () {
+            try {
+              var on = await StudeCoDB.toggleSaveOpportunity(b.dataset.id);
+              if (on) saved[b.dataset.id] = true; else delete saved[b.dataset.id];
+              b.classList.toggle("is-saved", on);
+              var sp = b.querySelector("span");
+              if (sp) sp.textContent = on ? "Saved" : "Save";
+              updateOppStats();
+              if (activeStatus === "saved" && !on) paintOpps();
+              toast(on ? "Saved" : "Removed from saved", "success");
+            } catch (e) { toast(e.message || "Could not update saved state", "error"); }
+          };
+        });
+      }
+
+      document.getElementById("oppSearch").oninput = paintOpps;
+      document.getElementById("oppSort").onchange = paintOpps;
+      document.getElementById("oppStatusFilter").onchange = function () { activeStatus = this.value; paintOpps(); };
+      document.querySelectorAll("#oppCatTabs .seg-tab").forEach(function (tab) {
+        tab.onclick = function () {
+          activeCat = tab.getAttribute("data-ocat") || "all";
+          document.querySelectorAll("#oppCatTabs .seg-tab").forEach(function (t) { t.classList.toggle("active", t === tab); });
+          paintOpps();
+        };
+      });
+      document.querySelectorAll("#oppStats .hub-stat").forEach(function (btn) {
+        btn.onclick = function () {
+          activeStatus = btn.getAttribute("data-ojump") || "open";
+          document.getElementById("oppStatusFilter").value = activeStatus;
+          paintOpps();
+        };
+      });
+
       window.__studecoRefreshOpportunities = loadOpps;
       loadOpps();
 
       async function loadOpps() {
         var list = document.getElementById("oppList");
         if (!list) return;
-        list.innerHTML = '<div class="empty-state">Loading…</div>';
+        list.innerHTML = '<div class="empty-state">Loading opportunities…</div>';
         try {
-          var cat = document.getElementById("oppCat").value || null;
-          var q = (document.getElementById("oppSearch").value || "").trim().toLowerCase();
-          var opps = await StudeCoDB.getOpportunities({ category: cat });
-          var saved = {};
-          try { saved = await StudeCoDB.getSavedOpportunityIds(); } catch (e) {}
-          opps = (opps || []).filter(function (o) {
-            if (savedOnly && !saved[o.id]) return false;
-            if (q && ((o.title || "") + " " + (o.description || "")).toLowerCase().indexOf(q) < 0) return false;
-            return true;
-          });
-          if (!opps.length) {
-            list.innerHTML = '<div class="empty-state"><p>' + (savedOnly ? "No saved opportunities yet." : "No opportunities match your filters.") + "</p></div>";
-            return;
-          }
-          list.innerHTML = opps.map(function (o) {
-            var isSaved = !!saved[o.id];
-            var link = safeUrl(o.link || o.link_url || "", "");
-            var deadlineHtml = "";
-            if (o.deadline) {
-              var cls = "";
-              var note = "Deadline: " + o.deadline;
-              try {
-                var days = Math.ceil((new Date(o.deadline) - new Date()) / 86400000);
-                if (days < 0) { cls = " expired"; note = "Closed · " + o.deadline; }
-                else if (days <= 7) { cls = " soon"; note = "Closing in " + days + " day" + (days === 1 ? "" : "s") + " · " + o.deadline; }
-              } catch (eD) {}
-              deadlineHtml = '<p class="opp-deadline' + cls + '">' + escapeHtml(note) + "</p>";
-            }
-            return '<div class="feature-card">' +
-              '<span class="meta-kicker">' + escapeHtml(String(o.category || "opportunity").replace(/_/g, " ")) + "</span>" +
-              "<h3>" + escapeHtml(o.title) + "</h3><p>" + escapeHtml(o.description || "") + "</p>" +
-              deadlineHtml +
-              '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;align-items:center">' +
-              (link ? '<a class="btn btn-sm btn-primary" href="' + escapeHtml(link) + '" target="_blank" rel="noopener">Apply / Info</a>' : "") +
-              '<button type="button" class="btn btn-sm btn-outline opp-save" data-id="' + o.id + '">' + (isSaved ? "Saved" : "Save") + "</button>" +
-              "</div></div>";
-          }).join("");
-          list.querySelectorAll(".opp-save").forEach(function (b) {
-            b.onclick = async function () {
-              try {
-                var on = await StudeCoDB.toggleSaveOpportunity(b.dataset.id);
-                toast(on ? "Saved" : "Removed", "success");
-                loadOpps();
-              } catch (e) { toast(e.message || "Could not update saved state", "error"); }
-            };
-          });
+          var res = await Promise.all([
+            StudeCoDB.getOpportunities({}),
+            StudeCoDB.getSavedOpportunityIds().catch(function () { return {}; })
+          ]);
+          allOpps = res[0] || [];
+          saved = res[1] || {};
+          updateOppStats();
+          paintOpps();
         } catch (e) {
-          list.innerHTML = '<div class="empty-state"><p>Could not load</p></div>';
+          list.innerHTML = '<div class="empty-state"><p>Could not load opportunities right now.</p></div>';
         }
       }
     }
@@ -4091,9 +5804,9 @@ if (blocked) {
         '<p style="color:var(--text-muted)">' + escapeHtml(u.email || "") +
         (u.email_verified || u.is_verified ? ' <span class="verified-text">· Verified</span>' : "") + "</p>" +
         '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.5rem">' +
-        '<label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0">Change photo<input type="file" id="avatarInput" accept="image/*" style="display:none"></label>' +
+        '<label class="btn btn-outline btn-sm" style="cursor:pointer;margin:0">Change photo<input type="file" id="avatarInput" accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/*" style="display:none"></label>' +
         '<button type="button" class="btn btn-outline btn-sm" id="btnCopyProfileLink">Copy profile link</button>' +
-        '</div></div></div>' +
+        '</div><div id="avatarUploadStatus" class="upload-inline-status" style="display:none"></div></div></div>' +
         '<div class="form-row"><div class="form-group"><label>Full name</label><input id="pName" value="' + escapeHtml(u.fullName || "") + '"></div>' +
         '<div class="form-group"><label>Programme / Class</label><input id="pProg" value="' + escapeHtml(u.programme || "") + '"></div></div>' +
         '<div class="form-row"><div class="form-group"><label>Age</label><input id="pAge" type="number" min="10" max="100" value="' + (u.age || "") + '"></div>' +
@@ -4156,20 +5869,40 @@ if (blocked) {
         StudeCoAuth.signOut();
       });
       document.getElementById("avatarInput").onchange = async function (e) {
-        var file = e.target.files && e.target.files[0];
+        var inputEl = e.target;
+        var file = inputEl.files && inputEl.files[0];
+        var st = document.getElementById("avatarUploadStatus");
         if (!file) return;
-        if (!file.type || file.type.indexOf("image/") !== 0) return toast("Please choose an image file", "error");
-        if (file.size > 2 * 1024 * 1024) return toast("Image must be under 2 MB", "error");
+        var isImg = (window.StudeCoDB && StudeCoDB.isImageFile) ? StudeCoDB.isImageFile(file) : (file.type && file.type.indexOf("image/") === 0);
+        if (!isImg) {
+          if (st) { st.style.display = "block"; st.className = "upload-inline-status is-err"; st.textContent = "Please choose a JPEG, PNG, WebP, GIF, or HEIC photo."; }
+          toast("Please choose an image file", "error");
+          inputEl.value = "";
+          return;
+        }
+        if (file.size > 5 * 1024 * 1024) {
+          if (st) { st.style.display = "block"; st.className = "upload-inline-status is-err"; st.textContent = "Photo must be under 5 MB."; }
+          toast("Photo must be under 5 MB", "error");
+          inputEl.value = "";
+          return;
+        }
         try {
-          toast("Uploading photo…");
-          var url = await StudeCoAuth.uploadAvatar(file);
+          if (st) { st.style.display = "block"; st.className = "upload-inline-status"; st.textContent = "Uploading photo…"; }
+          var url = await StudeCoAuth.uploadAvatar(file, {
+            onProgress: function (pct) { if (st) st.textContent = "Uploading photo… " + pct + "%"; }
+          });
+          if (st) { st.className = "upload-inline-status is-ok"; st.textContent = "Photo updated!"; }
           toast("Photo updated!", "success");
           refreshUserChip();
           var av = contentArea.querySelector(".avatar-lg, .avatar");
           if (av && url) av.innerHTML = '<img src="' + escapeHtml(safeUrl(url, "")) + '" alt="">';
           else renderProfile();
         } catch (err) {
-          toast((err && err.message) || "Upload failed.", "error");
+          var msg = (err && err.message) || "Upload failed.";
+          if (st) { st.style.display = "block"; st.className = "upload-inline-status is-err"; st.textContent = msg; }
+          toast(msg, "error");
+        } finally {
+          inputEl.value = "";
         }
       };
       document.getElementById("saveProfile").onclick = async function () {

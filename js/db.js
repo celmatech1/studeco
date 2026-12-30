@@ -41,75 +41,269 @@ const StudeCoDB = (function () {
     }
   }
 
+  const EXT_MIME_MAP = {
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+    gif: 'image/gif', heic: 'image/heic', heif: 'image/heif',
+    mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
+    '3gp': 'video/3gpp', mkv: 'video/x-matroska', m4v: 'video/x-m4v',
+    pdf: 'application/pdf', txt: 'text/plain', csv: 'text/csv', rtf: 'application/rtf',
+    doc: 'application/msword', xls: 'application/vnd.ms-excel', ppt: 'application/vnd.ms-powerpoint',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+  };
+
+  const ALLOWED_IMAGE_MIMES = new Set([
+    'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif'
+  ]);
+  const ALLOWED_VIDEO_MIMES = new Set([
+    'video/mp4', 'video/quicktime', 'video/webm', 'video/3gpp', 'video/x-matroska', 'video/x-m4v'
+  ]);
+  const ALLOWED_DOC_MIMES = new Set([
+    'application/pdf', 'text/plain', 'text/csv', 'application/rtf',
+    'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+  ]);
+
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+  const MAX_DOC_BYTES = 20 * 1024 * 1024;
+
+  function fileExtension(name) {
+    const clean = String(name || '').split('?')[0].split('#')[0];
+    const dot = clean.lastIndexOf('.');
+    return dot >= 0 ? clean.slice(dot + 1).toLowerCase() : '';
+  }
+
+  function inferMimeType(file, fallback = 'application/octet-stream') {
+    let raw = String((file && file.type) || '').split(';')[0].trim().toLowerCase();
+    if (raw === 'image/jpg') raw = 'image/jpeg';
+    if (raw === 'video/x-mp4') raw = 'video/mp4';
+    if (raw === 'application/x-pdf') raw = 'application/pdf';
+    if (raw && raw !== 'application/octet-stream') return raw;
+    const ext = fileExtension(file && file.name);
+    if (ext && EXT_MIME_MAP[ext]) return EXT_MIME_MAP[ext];
+    return fallback;
+  }
+
+  function isVideoFile(file) {
+    if (!file) return false;
+    const mime = inferMimeType(file, '');
+    if (ALLOWED_VIDEO_MIMES.has(mime) || mime.startsWith('video/')) return true;
+    return /^(mp4|mov|webm|mkv|m4v|3gp)$/.test(fileExtension(file.name));
+  }
+
+  function isImageFile(file) {
+    if (!file) return false;
+    const mime = inferMimeType(file, '');
+    if (ALLOWED_IMAGE_MIMES.has(mime) || mime.startsWith('image/')) return true;
+    return /^(jpe?g|png|webp|gif|heic|heif)$/.test(fileExtension(file.name));
+  }
+
+  function isVideoMediaUrl(url) {
+    if (!url) return false;
+    const clean = String(url).split('?')[0].split('#')[0].toLowerCase();
+    return /\.(mp4|mov|webm|mkv|m4v|3gp)$/.test(clean) || clean.includes('/post-videos/');
+  }
+
+  function formatFileSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function normalizeExternalUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    if (/^(javascript|vbscript|data):/i.test(s)) {
+      throw new Error('Only http:// or https:// links are allowed');
+    }
+    const candidate = /^https?:\/\//i.test(s)
+      ? s
+      : (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/:?#]|$)/i.test(s) ? ('https://' + s) : '');
+    if (!candidate) {
+      throw new Error('Please enter a valid link (e.g. https://example.com)');
+    }
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Only http:// or https:// links are allowed');
+      }
+      return parsed.href;
+    } catch (e) {
+      throw new Error('Please enter a valid link (e.g. https://example.com)');
+    }
+  }
+
+  async function refreshAccessToken() {
+    const c = client();
+    if (!c) return null;
+    try {
+      const { data } = await c.auth.refreshSession();
+      return data?.session?.access_token || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function uploadViaXhr(uploadUrl, file, contentType, onProgress) {
+    return new Promise((resolve, reject) => {
+      if (typeof XMLHttpRequest === 'undefined') {
+        fetch(uploadUrl, {
+          method: 'PUT',
+          headers: { 'Content-Type': contentType },
+          body: file
+        }).then((res) => {
+          if (!res.ok) reject(new Error('Storage upload failed (HTTP ' + res.status + '). Please try again.'));
+          else resolve();
+        }).catch(() => {
+          reject(new Error('Could not reach cloud storage. Check your connection or try opening https://studeco.space.'));
+        });
+        return;
+      }
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', uploadUrl, true);
+      xhr.setRequestHeader('Content-Type', contentType);
+      xhr.timeout = 180000;
+      if (typeof onProgress === 'function' && xhr.upload) {
+        xhr.upload.onprogress = function (ev) {
+          if (ev.lengthComputable && ev.total > 0) {
+            onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+          }
+        };
+      }
+      xhr.onload = function () {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (typeof onProgress === 'function') onProgress(100);
+          resolve();
+        } else {
+          reject(new Error('Cloud storage rejected the upload (HTTP ' + xhr.status + '). Please try again.'));
+        }
+      };
+      xhr.onerror = function () {
+        const host = (typeof location !== 'undefined' && location.hostname) || '';
+        const hint = (host && host !== 'studeco.space' && host.includes('studeco.space'))
+          ? ' Please open https://studeco.space (without www) and try again.'
+          : ' Check your internet connection and try again.';
+        reject(new Error('Upload blocked or network interrupted.' + hint));
+      };
+      xhr.ontimeout = function () {
+        reject(new Error('Upload timed out. Try a smaller file or a stronger connection.'));
+      };
+      xhr.send(file);
+    });
+  }
+
   /**
    * Upload a File/Blob to Cloudflare R2 (preferred) or Supabase Storage.
+   * Never fails silently — always throws a readable Error on failure.
    * @returns {Promise<string>} public URL
    */
-  async function uploadFileToCloud(file, { folder, path, groupId, contentType } = {}) {
+  async function uploadFileToCloud(file, { folder, path, groupId, contentType, onProgress } = {}) {
     const u = requireActive();
-    const type = contentType || file.type || 'application/octet-stream';
+    if (!file || (typeof file.size === 'number' && file.size <= 0)) {
+      throw new Error('Selected file is empty or could not be read.');
+    }
+    const type = inferMimeType({ name: file.name, type: contentType || file.type }, 'application/octet-stream');
+    if (type === 'application/octet-stream') {
+      throw new Error('Unsupported file format (' + (file.name || 'unknown') + '). Use a photo, video, PDF, or Office document.');
+    }
+    const size = Math.round(Number(file.size) || 0);
+    if (!Number.isInteger(size) || size <= 0) {
+      throw new Error('Could not determine file size. Please pick the file again.');
+    }
 
     if (useR2()) {
       const c = cfg();
       const s = storageConfig();
       const base = (c.API_BASE_URL || '').replace(/\/$/, '');
       if (!base || base.includes('YOUR_')) {
-        throw new Error('API_BASE_URL is required for Cloudflare R2 uploads. Set it in js/config.js');
+        throw new Error('Upload API is not configured. Check API_BASE_URL in js/config.js');
       }
       const endpoint = (s.PRESIGN_ENDPOINT || (base + '/storage/presign'));
-      const token = await getAccessToken();
-      if (!token) throw new Error('Not authenticated');
+      let token = await getAccessToken();
+      if (!token) token = await refreshAccessToken();
+      if (!token) throw new Error('Your session expired. Please sign in again to upload files.');
+
+      const safeName = String((file && file.name) || path || 'upload.bin')
+        .replace(/[^a-zA-Z0-9._-]/g, '_')
+        .slice(0, 120) || 'upload.bin';
 
       // Match Android StoragePresignRequest + live control plane /api/storage/presign
       const body = {
         folder: folder || 'uploads',
-        filename: (file && file.name) || path || 'file.bin',
+        filename: safeName,
         contentType: type,
-        contentLength: (file && typeof file.size === 'number') ? file.size : undefined,
+        contentLength: size,
         groupId: groupId || undefined
       };
       if (path) body.key = path;
 
-      const presignRes = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + token
-        },
-        body: JSON.stringify(body)
-      });
+      async function requestPresign(bearer) {
+        try {
+          return await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: 'Bearer ' + bearer
+            },
+            body: JSON.stringify(body)
+          });
+        } catch (netErr) {
+          const host = (typeof location !== 'undefined' && location.hostname) || '';
+          const hint = (host && host !== 'studeco.space' && host.includes('studeco.space'))
+            ? ' Open https://studeco.space (without www) and try again.'
+            : ' Check your internet connection and try again.';
+          throw new Error('Could not reach upload server.' + hint);
+        }
+      }
+
+      if (typeof onProgress === 'function') onProgress(5);
+      let presignRes = await requestPresign(token);
+      if (presignRes.status === 401) {
+        const refreshed = await refreshAccessToken();
+        if (refreshed) {
+          token = refreshed;
+          presignRes = await requestPresign(token);
+        }
+      }
       const presign = await presignRes.json().catch(() => ({}));
       if (!presignRes.ok) {
+        const detail = presign.error || ('Upload authorization failed (HTTP ' + presignRes.status + ')');
         const code = presign.code ? (' [' + presign.code + ']') : '';
-        throw new Error((presign.error || ('Presign failed (' + presignRes.status + ')')) + code);
+        throw new Error(detail + code);
       }
       const uploadUrl = presign.uploadUrl || presign.upload_url;
       const publicUrl = presign.publicUrl || presign.public_url;
       const signedType = presign.contentType || type;
-      if (!uploadUrl || !publicUrl) {
-        throw new Error('Invalid presign response from server');
+      if (!uploadUrl || !publicUrl || !/^https:\/\//i.test(uploadUrl) || !/^https:\/\//i.test(publicUrl)) {
+        throw new Error('Upload service returned an invalid URL. Please try again shortly.');
       }
 
-      const putRes = await fetch(uploadUrl, {
-        method: 'PUT',
-        headers: { 'Content-Type': signedType },
-        body: file
+      if (typeof onProgress === 'function') onProgress(12);
+      await uploadViaXhr(uploadUrl, file, signedType, function (pct) {
+        if (typeof onProgress === 'function') {
+          onProgress(Math.min(100, 12 + Math.round(pct * 0.88)));
+        }
       });
-      if (!putRes.ok) {
-        throw new Error('Upload to Cloudflare R2 failed (' + putRes.status + ')');
-      }
       return publicUrl;
     }
 
-    // Fallback: Supabase Storage bucket "avatars"
+    // Explicit Supabase Storage fallback when STORAGE.PROVIDER === 'supabase'
     const c = client();
     if (!c) throw new Error('Not authenticated');
-    const objectPath = path || `${u.id}/${folder || 'uploads'}/${Date.now()}.bin`;
+    const safeName = String((file && file.name) || 'upload.bin').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const objectPath = path || `${u.id}/${folder || 'uploads'}/${Date.now()}_${safeName}`;
+    if (typeof onProgress === 'function') onProgress(25);
     const { error: upErr } = await c.storage.from('avatars').upload(objectPath, file, {
       upsert: true,
       contentType: type
     });
     if (upErr) throw upErr;
+    if (typeof onProgress === 'function') onProgress(100);
     const { data: urlData } = c.storage.from('avatars').getPublicUrl(objectPath);
     return urlData.publicUrl;
   }
@@ -195,14 +389,15 @@ const StudeCoDB = (function () {
       throw new Error('Creating posts is temporarily disabled by the platform admin');
     }
     const body = (content || '').trim();
-    if (!body && !imageUrl) throw new Error('Post cannot be empty');
+    const normalizedLink = linkUrl ? normalizeExternalUrl(linkUrl) : null;
+    if (!body && !imageUrl && !normalizedLink) throw new Error('Write something, add media, or attach a link.');
     if (body.length > 5000) throw new Error('Post is too long (max 5000 characters)');
     // Group posts are bound to the group only (excluded from campus feeds via group_id)
     let vis = ['public', 'institution', 'programme', 'group'].includes(visibility) ? visibility : 'institution';
     if (groupId) vis = 'group';
     const row = {
       author_id: u.id,
-      content: body || (imageUrl ? ' ' : ''),
+      content: body || (imageUrl ? ' ' : (normalizedLink || '')),
       post_type: postType || 'discussion',
       visibility: vis === 'group' ? 'institution' : vis, // DB constraint may only allow campus vis values
       institution: u.institution,
@@ -210,7 +405,7 @@ const StudeCoDB = (function () {
       programme: u.programme || null,
       group_id: groupId || null,
       image_url: imageUrl || null,
-      link_url: linkUrl || null
+      link_url: normalizedLink || null
     };
     let { data, error } = await c.from('posts').insert(row).select().single();
     if (error && groupId && /visibility|check/i.test(error.message || '')) {
@@ -307,9 +502,15 @@ const StudeCoDB = (function () {
   async function getMyBookmarks(limit = 40) {
     const c = client(); const u = user();
     if (!c || !u) return [];
-    const { data } = await c.from('post_bookmarks')
-      .select(`post_id, created_at, post:posts (id, content, image_url, likes_count, comments_count, created_at, author:profiles!author_id (id, full_name, avatar_url))`)
+    let { data, error } = await c.from('post_bookmarks')
+      .select(`post_id, created_at, post:posts (id, content, post_type, visibility, image_url, link_url, edited_at, institution, programme, education_level, likes_count, comments_count, created_at, author:profiles!author_id (id, full_name, avatar_url, institution, programme, is_verified, email_verified, institution_verified))`)
       .eq('user_id', u.id).order('created_at', { ascending: false }).limit(limit);
+    if (error) {
+      const fb = await c.from('post_bookmarks')
+        .select(`post_id, created_at, post:posts (id, content, image_url, likes_count, comments_count, created_at, author:profiles!author_id (id, full_name, avatar_url))`)
+        .eq('user_id', u.id).order('created_at', { ascending: false }).limit(limit);
+      data = fb.data || [];
+    }
     return data || [];
   }
 
@@ -411,13 +612,37 @@ const StudeCoDB = (function () {
     await c.from('notifications').update({ is_read: true }).eq('id', id).eq('user_id', u.id);
   }
 
-  async function uploadPostImage(file) {
+  async function uploadPostImage(file, { onProgress } = {}) {
     await assertUploadAllowed('post');
     requireActive();
-    if (!file || !file.type.startsWith('image/')) throw new Error('Only image files are allowed');
-    if (file.size > 10 * 1024 * 1024) throw new Error('Image must be under 10 MB');
-    // Align with Android StorageUploadHelper bucket: post-images
-    return uploadFileToCloud(file, { folder: 'post-images', contentType: file.type });
+    if (!file) throw new Error('No image selected.');
+    const mime = inferMimeType(file, '');
+    if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+      throw new Error('Please choose a JPEG, PNG, WebP, GIF, or HEIC photo.');
+    }
+    if (file.size > MAX_IMAGE_BYTES) throw new Error('Image must be under 10 MB.');
+    return uploadFileToCloud(file, { folder: 'post-images', contentType: mime, onProgress });
+  }
+
+  async function uploadPostVideo(file, { onProgress } = {}) {
+    await assertUploadAllowed('post');
+    requireActive();
+    if (!file) throw new Error('No video selected.');
+    const mime = inferMimeType(file, '');
+    if (!ALLOWED_VIDEO_MIMES.has(mime)) {
+      throw new Error('Please choose a supported video format (MP4, MOV, WebM, MKV, M4V, or 3GP).');
+    }
+    if (file.size > MAX_VIDEO_BYTES) throw new Error('Video must be under 50 MB.');
+    // Align with Android StorageUploadHelper bucket: post-videos
+    return uploadFileToCloud(file, { folder: 'post-videos', contentType: mime, onProgress });
+  }
+
+  async function uploadPostMedia(file, { onProgress } = {}) {
+    if (!file) throw new Error('No media file selected.');
+    if (isVideoFile(file)) {
+      return { url: await uploadPostVideo(file, { onProgress }), isVideo: true };
+    }
+    return { url: await uploadPostImage(file, { onProgress }), isVideo: false };
   }
 
   async function addComment(postId, content, parentId = null) {
@@ -477,11 +702,23 @@ const StudeCoDB = (function () {
     if (level) q = q.eq('education_level', level);
     const { data, error } = await q;
     if (error) { console.error(error); return []; }
-    return (data || []).filter(function (p) {
+    let rows = (data || []).filter(function (p) {
       if (!p || p.is_deleted) return false;
       if (!level) return true;
       return normalizeEducationLevel(p.education_level) === level;
     });
+    try {
+      const ids = rows.map(p => p.id);
+      if (ids.length) {
+        const extra = await c.from('posts').select('id, image_url, link_url, edited_at, is_deleted').in('id', ids);
+        if (!extra.error && extra.data) {
+          const map = {};
+          extra.data.forEach(r => { map[r.id] = r; });
+          rows = rows.map(p => Object.assign({}, p, map[p.id] || {}));
+        }
+      }
+    } catch (e) {}
+    return rows.filter(function (p) { return p && p.is_deleted !== true; });
   }
 
   async function getPublicProfile(userId) {
@@ -537,9 +774,15 @@ const StudeCoDB = (function () {
   async function getGroupMembers(groupId) {
     const c = client();
     if (!c) return [];
-    const { data } = await c.from('group_members')
-      .select(`role, joined_at, user:profiles!user_id (id, full_name, avatar_url, programme)`)
+    let { data, error } = await c.from('group_members')
+      .select(`role, joined_at, user:profiles!user_id (id, full_name, avatar_url, programme, institution, is_verified, email_verified, institution_verified)`)
       .eq('group_id', groupId);
+    if (error) {
+      const fb = await c.from('group_members')
+        .select(`role, joined_at, user:profiles!user_id (id, full_name, avatar_url, programme)`)
+        .eq('group_id', groupId);
+      data = fb.data || [];
+    }
     return data || [];
   }
 
@@ -1244,20 +1487,28 @@ const StudeCoDB = (function () {
       .eq('conversation_id', conversationId).eq('user_id', u.id);
   }
 
-  async function uploadMessageAttachment(file) {
+  async function uploadMessageAttachment(file, { onProgress } = {}) {
     await assertUploadAllowed('chat');
     requireActive();
-    if (!file) throw new Error('No file');
-    if (file.size > 20 * 1024 * 1024) throw new Error('File must be under 20 MB');
-    const isImage = file.type.startsWith('image/');
-    const isDoc = /pdf|msword|officedocument|text\//.test(file.type) || /\.(pdf|doc|docx|txt)$/i.test(file.name);
-    if (!isImage && !isDoc) throw new Error('Only images or documents (PDF/DOC) allowed');
+    if (!file) throw new Error('No file selected.');
+    const mime = inferMimeType(file, '');
+    const isImage = ALLOWED_IMAGE_MIMES.has(mime);
+    const isVideo = ALLOWED_VIDEO_MIMES.has(mime);
+    const isDoc = ALLOWED_DOC_MIMES.has(mime);
+    if (!isImage && !isVideo && !isDoc) {
+      throw new Error('Supported attachments: images, videos (MP4/MOV/WebM), PDFs, and Office/text documents.');
+    }
+    const maxBytes = isVideo ? MAX_VIDEO_BYTES : isImage ? MAX_IMAGE_BYTES : MAX_DOC_BYTES;
+    if (file.size > maxBytes) {
+      throw new Error('File must be under ' + Math.round(maxBytes / (1024 * 1024)) + ' MB.');
+    }
     // Align with Android StorageUploadHelper bucket: chat-attachments
     const url = await uploadFileToCloud(file, {
       folder: 'chat-attachments',
-      contentType: file.type || 'application/octet-stream'
+      contentType: mime,
+      onProgress
     });
-    return { url, type: isImage ? 'image' : 'document', name: file.name };
+    return { url, type: isVideo ? 'video' : (isImage ? 'image' : 'document'), name: file.name, mime, size: file.size };
   }
 
   
@@ -1313,12 +1564,16 @@ const StudeCoDB = (function () {
     return data || [];
   }
 
-  async function uploadListingImage(file) {
+  async function uploadListingImage(file, { onProgress } = {}) {
     await assertUploadAllowed('post');
     requireActive();
-    if (!file || !file.type.startsWith('image/')) throw new Error('Only image files are allowed');
-    if (file.size > 10 * 1024 * 1024) throw new Error('Image must be under 10 MB');
-    return uploadFileToCloud(file, { folder: 'marketplace-images', contentType: file.type });
+    if (!file) throw new Error('No image selected.');
+    const mime = inferMimeType(file, '');
+    if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+      throw new Error('Please choose a JPEG, PNG, WebP, GIF, or HEIC photo.');
+    }
+    if (file.size > MAX_IMAGE_BYTES) throw new Error('Image must be under 10 MB.');
+    return uploadFileToCloud(file, { folder: 'marketplace-images', contentType: mime, onProgress });
   }
 
   async function createListing(listing) {
@@ -1415,21 +1670,27 @@ const StudeCoDB = (function () {
     return data;
   }
 
-  async function uploadResourceFile(file) {
+  async function uploadResourceFile(file, { onProgress } = {}) {
     await assertUploadAllowed('resource');
     requireActive();
-    if (!file) throw new Error('No file selected');
-    if (file.size > 15 * 1024 * 1024) throw new Error('File must be under 15 MB');
-    const allowed = /pdf|image\/|msword|officedocument|text\/plain|presentation/;
-    if (!allowed.test(file.type) && !/\.(pdf|png|jpe?g|gif|webp|doc|docx|ppt|pptx|txt)$/i.test(file.name)) {
-      throw new Error('Unsupported file type');
+    if (!file) throw new Error('No file selected.');
+    const mime = inferMimeType(file, '');
+    const isImage = ALLOWED_IMAGE_MIMES.has(mime);
+    const isDoc = ALLOWED_DOC_MIMES.has(mime);
+    if (!isImage && !isDoc) {
+      throw new Error('Unsupported file type. Upload PDF, Word, Excel, PowerPoint, CSV, TXT, RTF, or an image.');
+    }
+    const maxBytes = isImage ? MAX_IMAGE_BYTES : MAX_DOC_BYTES;
+    if (file.size > maxBytes) {
+      throw new Error('File must be under ' + Math.round(maxBytes / (1024 * 1024)) + ' MB.');
     }
     // Align with Android StorageUploadHelper bucket: study-resources
     const url = await uploadFileToCloud(file, {
       folder: 'study-resources',
-      contentType: file.type || 'application/octet-stream'
+      contentType: mime,
+      onProgress
     });
-    return { url, mime: file.type, size: file.size, name: file.name };
+    return { url, mime, size: file.size, name: file.name };
   }
 
   async function toggleResourceBookmark(resourceId) {
@@ -1445,6 +1706,20 @@ const StudeCoDB = (function () {
     const { error } = await c.from('resource_bookmarks').insert({ resource_id: resourceId, user_id: u.id });
     if (error) throw error;
     return true;
+  }
+
+  async function getResourceBookmarkIds() {
+    const c = client(); const u = user();
+    if (!c || !u) return {};
+    try {
+      const { data, error } = await c.from('resource_bookmarks').select('resource_id').eq('user_id', u.id);
+      if (error || !Array.isArray(data)) return {};
+      const map = {};
+      data.forEach(r => { if (r && r.resource_id) map[r.resource_id] = true; });
+      return map;
+    } catch (e) {
+      return {};
+    }
   }
 
   async function deleteResource(resourceId) {
@@ -1515,10 +1790,14 @@ const StudeCoDB = (function () {
     const { data } = await q;
     return (data || [])
       .filter(o => o && o.is_active !== false)
-      .map(o => Object.assign({}, o, {
-        link: o.link || o.application_url || null,
-        category: o.category || o.type || 'other'
-      }));
+      .map(o => {
+        const resolvedLink = o.link || o.application_url || o.link_url || null;
+        return Object.assign({}, o, {
+          link: resolvedLink,
+          link_url: resolvedLink,
+          category: o.category || o.type || 'other'
+        });
+      });
   }
 
   // ---------- PROMOTED BANNERS (synced with Android) ----------
@@ -1809,19 +2088,24 @@ const StudeCoDB = (function () {
   }
 
   // ---------- GROUP AVATAR / INVITES / POLLS ----------
-  async function uploadGroupAvatar(groupId, file) {
+  async function uploadGroupAvatar(groupId, file, { onProgress } = {}) {
     const c = client();
     requireActive();
     if (!c) throw new Error('Not authenticated');
     if (!(await isFeatureEnabled('group_avatars'))) throw new Error('Group avatars are disabled by admin');
-    if (!file) throw new Error('No image selected');
-    if (file.size > 2 * 1024 * 1024) throw new Error('Image must be under 2 MB');
+    if (!file) throw new Error('No image selected.');
+    const mime = inferMimeType(file, '');
+    if (!ALLOWED_IMAGE_MIMES.has(mime)) {
+      throw new Error('Please choose a JPEG, PNG, WebP, GIF, or HEIC photo.');
+    }
+    if (file.size > 5 * 1024 * 1024) throw new Error('Group photo must be under 5 MB.');
     const mem = await isGroupMember(groupId);
     if (!mem || (mem.role !== 'admin' && mem.role !== 'moderator')) throw new Error('Only group admins can set the photo');
     const publicUrl = await uploadFileToCloud(file, {
       folder: 'groups',
       groupId,
-      contentType: file.type || 'image/jpeg'
+      contentType: mime,
+      onProgress
     });
     const avatar_url = publicUrl + (publicUrl.includes('?') ? '&' : '?') + 't=' + Date.now();
     const { error } = await c.from('groups').update({ avatar_url }).eq('id', groupId);
@@ -1972,7 +2256,8 @@ const StudeCoDB = (function () {
     submitReport, getFeatureFlags, isFeatureEnabled, assertUploadAllowed, deletePost, adminDeletePost, deleteComment, requestProfileChange, getMyChangeRequests, markNotificationRead,
     normalizeEducationLevel, viewerEducationLevel, getPosts, getPostById, createPost, toggleLike, hasLiked, getMyReactionMap, addComment, getComments,
     toggleBookmark, getMyBookmarks, isBookmarked, getBookmarkMap, sharePost,
-    updatePost, softDeletePost, uploadPostImage, uploadFileToCloud,
+    updatePost, softDeletePost, uploadPostImage, uploadPostVideo, uploadPostMedia, uploadFileToCloud,
+    inferMimeType, isVideoFile, isImageFile, isVideoMediaUrl, formatFileSize, normalizeExternalUrl,
     searchStudents, searchPosts, getPublicProfile,
     getGroups, getGroup, getGroupMembers, createGroup, joinGroup, leaveGroup, myGroups,
     isGroupMember, approveJoinRequest, getJoinRequests, removeMember,
@@ -1985,7 +2270,7 @@ const StudeCoDB = (function () {
     getMyConversations, getMessages, sendMessage, editMessage, deleteMessage, markConversationRead,
     uploadMessageAttachment, startDirectConversation,
     getListings, createListing, uploadListingImage, updateListingStatus,
-    getResources, createResource, uploadResourceFile, toggleResourceBookmark, deleteResource,
+    getResources, createResource, uploadResourceFile, toggleResourceBookmark, getResourceBookmarkIds, deleteResource,
     getTasks, createTask, toggleTask, deleteTask, normalizeTaskPriority,
     getOpportunities, createOpportunity, toggleSaveOpportunity, getSavedOpportunityIds,
     getPromotedBanners, getAiQuota

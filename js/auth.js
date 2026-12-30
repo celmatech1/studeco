@@ -555,29 +555,41 @@ const StudeCoAuth = (function () {
     return { success: true, user };
   }
 
-  async function uploadAvatar(file) {
+  async function uploadAvatar(file, opts) {
+    opts = opts || {};
     const c = getClient();
     const current = getCurrentUser();
     if (!c || !current) throw new Error('Not authenticated');
-    if (file.size > 2 * 1024 * 1024) throw new Error('Image must be under 2 MB');
+    if (!file) throw new Error('No image selected.');
+    const inferredMime = (window.StudeCoDB && typeof window.StudeCoDB.inferMimeType === 'function')
+      ? window.StudeCoDB.inferMimeType(file, '')
+      : (String(file.type || '').split(';')[0].trim().toLowerCase() || '');
+    const mime = inferredMime === 'image/jpg' ? 'image/jpeg' : inferredMime;
+    if (!/^image\/(jpeg|png|webp|gif|heic|heif)$/.test(mime)) {
+      throw new Error('Please choose a JPEG, PNG, WebP, GIF, or HEIC photo.');
+    }
+    if (file.size > 5 * 1024 * 1024) throw new Error('Profile photo must be under 5 MB.');
     // Prefer shared R2 uploader when available (Cloudflare); else Supabase Storage
     let avatar_url;
     if (window.StudeCoDB && typeof window.StudeCoDB.uploadFileToCloud === 'function') {
       avatar_url = await window.StudeCoDB.uploadFileToCloud(file, {
-        // Android + control-plane folder id
         folder: 'avatars',
-        contentType: file.type || 'image/jpeg'
+        contentType: mime,
+        onProgress: opts.onProgress
       });
     } else {
       const ext = (file.name.split('.').pop() || 'jpg').toLowerCase();
       const path = `${current.id}/avatar.${ext}`;
-      const { error: upErr } = await c.storage.from('avatars').upload(path, file, { upsert: true, contentType: file.type });
+      const { error: upErr } = await c.storage.from('avatars').upload(path, file, { upsert: true, contentType: mime });
       if (upErr) throw upErr;
       const { data: urlData } = c.storage.from('avatars').getPublicUrl(path);
       avatar_url = urlData.publicUrl;
     }
     avatar_url = avatar_url + (avatar_url.includes('?') ? '&' : '?') + 't=' + Date.now();
-    await c.from('profiles').update({ avatar_url, updated_at: new Date().toISOString() }).eq('id', current.id);
+    const { error: profErr } = await c.from('profiles')
+      .update({ avatar_url, updated_at: new Date().toISOString() })
+      .eq('id', current.id);
+    if (profErr) throw new Error(profErr.message || 'Uploaded photo could not be saved to your profile.');
     const user = { ...current, avatar_url };
     saveLocal(user);
     return avatar_url;
